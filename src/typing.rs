@@ -435,8 +435,10 @@ impl Rng {
 
 /// Order-2 letter model over the word list: (previous two letters) -> (next, count); '$' ends.
 /// ponytail: order 2 from the word list; keybr ships a trained order-4 model per language.
-fn chain() -> &'static HashMap<(char, char), Vec<(char, u32)>> {
-    static CHAIN: OnceLock<HashMap<(char, char), Vec<(char, u32)>>> = OnceLock::new();
+type Chain = HashMap<(char, char), Vec<(char, u32)>>;
+
+fn chain() -> &'static Chain {
+    static CHAIN: OnceLock<Chain> = OnceLock::new();
     CHAIN.get_or_init(|| {
         let mut m: HashMap<(char, char), HashMap<char, u32>> = HashMap::new();
         for w in words() {
