@@ -49,6 +49,7 @@ pub struct Config {
     pub snippet: Vec<Snippet>,
     pub snippets: Snippets,
     pub games: Games,
+    pub typing: Typing,
     pub focus: Focus,
     /// `[[focus_category]]`: named app and website lists a Focus session can use.
     pub focus_category: Vec<FocusCategory>,
@@ -166,6 +167,76 @@ pub struct Clipboard {
     pub hotkey: String,
     /// Executable names whose copies are never recorded.
     pub ignore_apps: Vec<String>,
+}
+
+/// Typing Practice: keybr's lesson, typing and text options.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Typing {
+    /// guided | words | numbers | code
+    pub mode: String,
+    /// Words per minute a key must reach to count as learned.
+    pub target_wpm: f64,
+    /// A new key unlocks only when every unlocked key is above the target (keybr's recoverKeys).
+    pub recover_keys: bool,
+    /// Letters in keyboard order (home row, top row, the rest) instead of by frequency.
+    pub keyboard_order: bool,
+    /// Dictionary words where enough fit; pseudo-words otherwise.
+    pub natural_words: bool,
+    /// Each word this many times in a row (1-5).
+    pub repeat_words: u32,
+    /// Letters unlocked by hand beyond the guided set.
+    pub unlock_more: u32,
+    /// Share of words with a capital letter, 0-100.
+    pub capitals: u32,
+    /// Share of words followed by punctuation, 0-100.
+    pub punctuation: u32,
+    /// Letters per lesson.
+    pub lesson_letters: u32,
+    /// The cursor waits on a wrong key until the right one is pressed.
+    pub stop_on_error: bool,
+    /// A wrong or skipped character is fixed by itself when the next keys match.
+    pub forgive_errors: bool,
+    /// Space in the middle of a word jumps to the next word.
+    pub space_skips_words: bool,
+    /// The lesson's font.
+    pub font: String,
+    /// none | bar | bullet: how a space is drawn.
+    pub whitespace: String,
+    /// block | box | line | underline
+    pub cursor: String,
+    /// The cursor glides to the next letter instead of jumping.
+    pub smooth_cursor: bool,
+    /// wpm | cpm | wps | cps
+    pub speed_unit: String,
+    /// Minutes of practice a day; 0 = off.
+    pub daily_goal: u32,
+}
+
+impl Default for Typing {
+    fn default() -> Self {
+        Self {
+            mode: "guided".into(),
+            target_wpm: 35.,
+            recover_keys: false,
+            keyboard_order: false,
+            natural_words: true,
+            repeat_words: 1,
+            unlock_more: 0,
+            capitals: 0,
+            punctuation: 0,
+            lesson_letters: 100,
+            stop_on_error: true,
+            forgive_errors: true,
+            space_skips_words: false,
+            font: "Cascadia Mono".into(),
+            whitespace: "bullet".into(),
+            cursor: "box".into(),
+            smooth_cursor: true,
+            speed_unit: "wpm".into(),
+            daily_goal: 30,
+        }
+    }
 }
 
 /// What counts as a game, and what happens while one has focus.
@@ -624,6 +695,7 @@ impl Default for Config {
             snippet: vec![],
             snippets: Snippets::default(),
             games: Games::default(),
+            typing: Typing::default(),
             focus: Focus::default(),
             focus_category: vec![],
             screen_time: ScreenTime::default(),
@@ -956,6 +1028,27 @@ ignore_apps = []              # program names where typing never expands, e.g. [
 [games]
 auto_hdr = false              # turn HDR on while a game has focus, off again after
 list = []                     # program names that always count as games, e.g. ["eldenring.exe"]; full-screen D3D apps and borderless Steam/Epic/Xbox/Riot games are found by themselves
+
+[typing]
+mode = "guided"               # guided | words | numbers | code
+target_wpm = 35               # speed a key must reach to count as learned
+recover_keys = false          # unlock a new key only when every unlocked key is above the target
+keyboard_order = false        # letters in keyboard order (home row first) instead of by frequency
+natural_words = true          # dictionary words where enough fit, pseudo-words otherwise
+repeat_words = 1              # each word this many times in a row (1-5)
+unlock_more = 0               # letters unlocked by hand beyond the guided set
+capitals = 0                  # percent of words with a capital letter
+punctuation = 0               # percent of words followed by punctuation
+lesson_letters = 100          # letters per lesson
+stop_on_error = true          # the cursor waits on a wrong key until the right one
+forgive_errors = true         # a wrong or skipped character is fixed when the next keys match
+space_skips_words = false     # space in the middle of a word jumps to the next word
+font = "Cascadia Mono"        # the lesson's font
+whitespace = "bullet"         # none | bar | bullet
+cursor = "box"                # block | box | line | underline
+smooth_cursor = true          # the cursor glides instead of jumping
+speed_unit = "wpm"            # wpm | cpm | wps | cps
+daily_goal = 30               # minutes a day; 0 = off
 
 [focus]
 default_minutes = 25          # length offered when you start a Focus session; 0 = no limit

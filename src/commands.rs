@@ -119,6 +119,10 @@ pub enum Cmd {
     /// Today's screen time by category, app and site; or Monday to today.
     ScreenTime,
     ScreenTimeWeek,
+    /// Adaptive typing lessons (`typing_view.rs`).
+    TypingPractice,
+    /// keybr's Profile page: totals, charts and the calendar (`typing_profile.rs`).
+    TypingProfile,
     Quit,
 }
 
@@ -219,6 +223,8 @@ pub const ALL: &[(Cmd, &str, &str, &str)] = &[
     (Cmd::Focus(FocusCmd::ImportCategories), "Import Focus Categories", "raycast json export lists apps websites", g::IMPORT),
     (Cmd::ScreenTime, "Screen Time", "wellbeing usage today apps websites categories productivity tracker", g::MONITOR),
     (Cmd::ScreenTimeWeek, "Screen Time This Week", "wellbeing usage weekly apps websites categories productivity tracker", g::CALENDAR_CLOCK),
+    (Cmd::TypingPractice, "Typing Practice", "keybr touch typing lesson speed wpm accuracy keyboard train learn", g::KEYBOARD),
+    (Cmd::TypingProfile, "Typing Profile", "keybr typing statistics profile progress wpm accuracy calendar chart", g::GAUGE),
     (Cmd::ImportScreenTime, "Import Screen Time from micro bot", "wellbeing usage history tracker categories settings migrate", g::IMPORT),
     (Cmd::StartTimer, "Start Timer", "countdown alarm remind minutes", g::ALARM_CLOCK),
     (Cmd::StartStopwatch, "Start Stopwatch", "count up elapsed time", g::TIMER),
@@ -365,6 +371,7 @@ impl Cmd {
             Cmd::StartTimer | Cmd::StartStopwatch => "Timer",
             Cmd::Focus(_) => "Focus",
             Cmd::ScreenTime | Cmd::ScreenTimeWeek | Cmd::ImportScreenTime => "Screen Time",
+            Cmd::TypingPractice | Cmd::TypingProfile => "Typing Practice",
             Cmd::Translate | Cmd::InstantTranslateCopy | Cmd::InstantTranslatePaste => "Translator",
             Cmd::Define => "Dictionary",
             Cmd::MySchedule | Cmd::JoinMeeting => "Calendar",
@@ -385,7 +392,7 @@ impl Cmd {
             Cmd::ClipboardHistory | Cmd::Emoji | Cmd::PasteLatestScreenshot | Cmd::OpenNotes | Cmd::SearchNotes | Cmd::CreateNote | Cmd::RecentlyDeletedNotes => Tint::Paste,
             Cmd::SearchTabs | Cmd::AskAi | Cmd::Translate | Cmd::InstantTranslateCopy | Cmd::InstantTranslatePaste | Cmd::Define | Cmd::YtMusic(_) | Cmd::YtImportSession | Cmd::YtControl(_) => Tint::Web,
             Cmd::ClearClipboardHistory | Cmd::ClearSearchHistory | Cmd::EmptyBin | Cmd::EmptyTemp | Cmd::QuitApps | Cmd::Quit => Tint::Danger,
-            Cmd::Settings | Cmd::EditConfig | Cmd::ReloadApps | Cmd::InstallExtension | Cmd::BrowseStore | Cmd::BrowserSetup | Cmd::FastFileSearch(_) => Tint::Accent,
+            Cmd::Settings | Cmd::EditConfig | Cmd::ReloadApps | Cmd::InstallExtension | Cmd::BrowseStore | Cmd::BrowserSetup | Cmd::FastFileSearch(_) | Cmd::TypingPractice | Cmd::TypingProfile => Tint::Accent,
             _ => Tint::System,
         }
     }
@@ -424,7 +431,7 @@ pub fn run(cmd: Cmd, target: HWND, w: &config::Window) -> Result<Option<String>,
             // Windows asks for admin once; the helper then starts at every logon.
             Cmd::FastFileSearch(on) => crate::win::run_self_as_admin(if on { "--install-indexer" } else { "--uninstall-indexer" }),
             // Handled on the UI thread.
-            Cmd::SearchFiles | Cmd::ClipboardHistory | Cmd::ClearClipboardHistory | Cmd::ClearSearchHistory | Cmd::Emoji | Cmd::Settings | Cmd::EditConfig | Cmd::ReloadApps | Cmd::InstallExtension | Cmd::BrowseStore | Cmd::Quit | Cmd::QuitApps | Cmd::AskAi | Cmd::SearchTabs | Cmd::BrowserSetup | Cmd::Focus(_) | Cmd::StartTimer | Cmd::StartStopwatch | Cmd::Translate | Cmd::InstantTranslateCopy | Cmd::InstantTranslatePaste | Cmd::Define | Cmd::MySchedule | Cmd::JoinMeeting | Cmd::SearchScreenshots | Cmd::PasteLatestScreenshot | Cmd::OpenNotes | Cmd::SearchNotes | Cmd::CreateNote | Cmd::RecentlyDeletedNotes | Cmd::ImportScreenTime | Cmd::ScreenTime | Cmd::ScreenTimeWeek | Cmd::YtMusic(_) | Cmd::YtImportSession | Cmd::YtControl(_) => {}
+            Cmd::SearchFiles | Cmd::ClipboardHistory | Cmd::ClearClipboardHistory | Cmd::ClearSearchHistory | Cmd::Emoji | Cmd::Settings | Cmd::EditConfig | Cmd::ReloadApps | Cmd::InstallExtension | Cmd::BrowseStore | Cmd::Quit | Cmd::QuitApps | Cmd::AskAi | Cmd::SearchTabs | Cmd::BrowserSetup | Cmd::Focus(_) | Cmd::StartTimer | Cmd::StartStopwatch | Cmd::Translate | Cmd::InstantTranslateCopy | Cmd::InstantTranslatePaste | Cmd::Define | Cmd::MySchedule | Cmd::JoinMeeting | Cmd::SearchScreenshots | Cmd::PasteLatestScreenshot | Cmd::OpenNotes | Cmd::SearchNotes | Cmd::CreateNote | Cmd::RecentlyDeletedNotes | Cmd::ImportScreenTime | Cmd::ScreenTime | Cmd::ScreenTimeWeek | Cmd::YtMusic(_) | Cmd::YtImportSession | Cmd::YtControl(_) | Cmd::TypingPractice | Cmd::TypingProfile => {}
         }
     }
     Ok(None)
@@ -801,6 +808,8 @@ mod tests {
             (Cmd::ScreenTime, g::MONITOR, Tint::System),
             (Cmd::ScreenTimeWeek, g::CALENDAR_CLOCK, Tint::System),
             (Cmd::ImportScreenTime, g::IMPORT, Tint::System),
+            (Cmd::TypingPractice, g::KEYBOARD, Tint::Accent),
+            (Cmd::TypingProfile, g::GAUGE, Tint::Accent),
         ];
         for (cmd, glyph, tint) in map {
             let (_, title, _, icon) = ALL.iter().find(|(c, ..)| *c == cmd).unwrap_or_else(|| panic!("{cmd:?} not in ALL"));

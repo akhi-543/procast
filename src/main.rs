@@ -33,6 +33,9 @@ mod system;
 mod timers;
 mod toast;
 mod translate;
+mod typing;
+mod typing_profile;
+mod typing_view;
 mod wellbeing;
 mod win;
 mod ytmdesktop;
@@ -190,6 +193,10 @@ enum Mode {
     Notes(NotesList),
     /// Screen Time: a day's, week's or month's categories, apps and sites (see `Launcher::st_stats`).
     ScreenTime(wellbeing::Period),
+    /// Typing Practice: the lesson typed in the search bar (see `typing_view.rs`).
+    Typing,
+    /// Typing Profile: keybr's statistics page (see `typing_profile.rs`).
+    TypingProfile,
 }
 
 /// Which notes `Mode::Notes` lists.
@@ -974,6 +981,8 @@ struct Launcher {
     /// Search Browser Tabs: (connection, browser name, tab) as they answer.
     tabs: Vec<(u32, String, browser::Tab)>,
     music: music_view::MusicState,
+    typing: typing_view::TypingState,
+    profile: typing_profile::ProfileState,
     /// Started the first time YouTube Music is used.
     media: Option<media::Media>,
     /// Quit Applications: the running apps, once listed (None while loading).
@@ -1212,6 +1221,8 @@ impl Launcher {
             browsers,
             tabs: vec![],
             music: Default::default(),
+            typing: Default::default(),
+            profile: Default::default(),
             media: None,
             exe_icons: HashMap::new(),
             autoquit: apps::AutoQuit::default(),
@@ -1911,6 +1922,8 @@ impl Launcher {
                 }
             }
             Mode::Music => self.music_rows(&query),
+            Mode::Typing => self.typing_rows(),
+            Mode::TypingProfile => self.profile_rows(),
             Mode::Install => {
                 let what = query.trim();
                 let title = if what.is_empty() { "Install an extension".to_string() } else { format!("Install {what}") };
@@ -2787,9 +2800,15 @@ impl Launcher {
                 "shots" => Mode::Shots,
                 "running" => Mode::Running,
                 "tabs" => Mode::Tabs,
+                "typing" => Mode::Typing,
+                "typing-profile" => Mode::TypingProfile,
                 _ => Mode::Root,
             };
-            self.set_mode(mode, cx);
+            match mode {
+                Mode::Typing => self.typing_open(cx),
+                Mode::TypingProfile => self.profile_open(cx),
+                _ => self.set_mode(mode, cx),
+            }
             let q = std::env::var("PROCAST_QUERY").unwrap_or_default();
             self.input.update(cx, |s, cx| s.emplace(&q, cx));
         }
@@ -4367,10 +4386,14 @@ impl Launcher {
             Act::Cmd(Cmd::BrowseStore) => return self.set_mode(Mode::Store, cx),
             Act::Cmd(Cmd::QuitApps) => return self.set_mode(Mode::Running, cx),
             Act::Cmd(Cmd::SearchTabs) => return self.set_mode(Mode::Tabs, cx),
+            Act::Cmd(Cmd::TypingPractice) => return self.typing_open(cx),
+            Act::Cmd(Cmd::TypingProfile) => return self.profile_open(cx),
             Act::Cmd(Cmd::YtMusic(screen)) => return self.music_open(screen, cx),
             Act::Cmd(Cmd::YtImportSession) => return self.music_import_session(cx),
             Act::Cmd(Cmd::YtControl(control)) => return self.music_act(music_view::MusicAct::Control(control), cx),
             Act::Music(act) => return self.music_act(act, cx),
+            Act::Typing(act) => return self.typing_act(act, cx),
+            Act::TypingProfile(act) => return self.profile_act(act, cx),
             Act::Cmd(Cmd::BrowserSetup) => {
                 if let Err(e) = browser::register() {
                     self.status = Some((Tone::Error, format!("Could not set up the extension: {e}")));
@@ -4651,7 +4674,7 @@ impl Launcher {
             // Join Meeting asks first: its hotkey opens the launcher on the question (`ask_join`).
             Act::Cmd(Cmd::JoinMeeting) => self.cfg.calendar.confirm_join && self.join_target(act).is_some(),
             Act::Cmd(Cmd::Focus(FocusCmd::Start | FocusCmd::Edit | FocusCmd::SearchCategories | FocusCmd::CreateCategory | FocusCmd::ImportCategories) | Cmd::ImportScreenTime | Cmd::ScreenTime | Cmd::ScreenTimeWeek) => true,
-            Act::Cmd(Cmd::SearchFiles | Cmd::SearchScreenshots | Cmd::SearchNotes | Cmd::RecentlyDeletedNotes | Cmd::ClipboardHistory | Cmd::Emoji | Cmd::InstallExtension | Cmd::BrowseStore | Cmd::QuitApps | Cmd::AskAi | Cmd::YtMusic(_)) | Act::Define(_) => true,
+            Act::Cmd(Cmd::SearchFiles | Cmd::SearchScreenshots | Cmd::SearchNotes | Cmd::RecentlyDeletedNotes | Cmd::ClipboardHistory | Cmd::Emoji | Cmd::InstallExtension | Cmd::BrowseStore | Cmd::QuitApps | Cmd::AskAi | Cmd::YtMusic(_) | Cmd::TypingPractice | Cmd::TypingProfile) | Act::Define(_) => true,
             Act::Script(i) => self.scripts.get(*i).is_some_and(|s| matches!(s.output, Output::Full)),
             Act::ExtRun(e, c) => self.exts.get(*e).and_then(|(x, _)| x.commands.get(*c)).is_some_and(|c| c.mode == "view"),
             _ => false,
@@ -5445,6 +5468,8 @@ impl Launcher {
             Mode::Running => Some("Quit Applications".into()),
             Mode::Tabs => Some("Browser Tabs".into()),
             Mode::Music => Some(self.music_label()),
+            Mode::Typing => Some("Typing Practice".into()),
+            Mode::TypingProfile => Some("Typing Profile".into()),
             Mode::Args => self.args_row.as_ref().map(|it| it.title.clone()),
             Mode::Output => self.output.as_ref().map(|(i, _, _)| self.scripts[*i].title.clone()),
             Mode::Translate | Mode::LanguageSets => Some("Translate".into()),
@@ -5475,6 +5500,8 @@ impl Launcher {
             Mode::Running => "Search running apps…".into(),
             Mode::Tabs => "Search open tabs…".into(),
             Mode::Music => self.music_placeholder().into(),
+            Mode::Typing => "Type the lesson…".into(),
+            Mode::TypingProfile => "Typing Profile".into(),
             Mode::Ext => self.extv.as_ref().and_then(|e| e.view.placeholder.clone()).unwrap_or_else(|| "Search…".into()).into(),
             Mode::Args => self.args_row.as_ref().map(|it| it.title.clone()).unwrap_or_default().into(),
             Mode::Output => "Enter copies the output".into(),
@@ -5540,6 +5567,8 @@ impl Launcher {
             Mode::Running => Icon::Vector(g::CANCEL),
             Mode::Tabs => Icon::Vector(g::GLOBE),
             Mode::Music => Icon::Vector(g::PLAY),
+            Mode::Typing => Icon::Vector(g::KEYBOARD),
+            Mode::TypingProfile => Icon::Vector(g::GAUGE),
             Mode::Args => self.args_row.as_ref().map_or(Icon::Vector(g::TERMINAL), |it| it.icon.clone()),
             Mode::Output => Icon::Vector(g::TERMINAL),
             Mode::Ai => Icon::Vector(g::SPARKLES),
@@ -6488,6 +6517,8 @@ impl Render for Launcher {
             }
         }
         self.guard_form_focus(window, cx);
+        self.typing_focus(window, cx);
+        self.profile_focus(window, cx);
         // The same for a box whose row is no longer selected.
         let shown = self.arg_row().map_or(0, |it| it.args.len());
         if self.args[shown..].iter().any(|a| a.focus_handle(cx).is_focused(window)) {
@@ -6744,6 +6775,8 @@ impl Render for Launcher {
             }
             _ if self.confirm.is_some() => div().flex_1().into_any_element(),
             _ if self.screen_time_shown() => self.screen_time_dashboard(&t, window, cx),
+            _ if self.mode == Mode::Typing => self.typing_view(&t),
+            _ if self.mode == Mode::TypingProfile => self.profile_view(&t, cx),
             _ => div().flex_1().min_h_0().flex().flex_col().children(answer).child(list).into_any_element(),
             }
         };
@@ -6814,7 +6847,7 @@ impl Render for Launcher {
         // icon and the boxes, together at most 60% of the bar.
         let (query, arg_group) = match &arg_row {
             // A native form's bar holds only Back.
-            None if matches!(self.mode, Mode::Form(_)) => (div().flex_1().into_any_element(), None),
+            None if matches!(self.mode, Mode::Form(_) | Mode::Typing | Mode::TypingProfile) => (div().flex_1().into_any_element(), None),
             None => (query_input.flex_1().into_any_element(), None),
             Some(it) => {
                 let q = Some(self.query(cx)).filter(|q| !q.is_empty()).unwrap_or_else(|| self.placeholder().to_string());
@@ -6963,6 +6996,14 @@ impl Render for Launcher {
         // the form: a focused control that is not drawn then leaves the keys here.
         design::glass_window(&t)
             .when(self.form_under(), |d| d.track_focus(&self.form_focus).key_context("Form"))
+            // Typing Practice takes the keys on the root too: the lesson is typed with no text box.
+            .when(self.mode == Mode::Typing, |d| {
+                d.track_focus(&self.form_focus).key_context("Typing").on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| this.typing_key(ev, cx)))
+            })
+            // Typing Profile too: arrows pick a key or scroll, Tab switches charts (`profile_key`).
+            .when(self.mode == Mode::TypingProfile, |d| {
+                d.track_focus(&self.form_focus).key_context(self.profile_context()).on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| this.profile_key(ev, cx)))
+            })
             .size_full()
             .font_family(design::FONT_UI)
             .text_size(px(design::ts::BODY))
@@ -7204,6 +7245,19 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("left", SelectLeft, Some("Form")),
         KeyBinding::new("right", SelectRight, Some("Form")),
         KeyBinding::new("backspace", PopToken, Some(&format!("TokenMenu > {DEFAULT_INPUT_CONTEXT}"))),
+        // Typing Practice: Enter starts a new lesson (or answers the confirm); every other key is the lesson's (`typing_key`).
+        KeyBinding::new("escape", Dismiss, Some("Typing")),
+        KeyBinding::new("ctrl-k", ToggleActions, Some("Typing")),
+        KeyBinding::new("enter", Launch, Some("Typing")),
+        // Typing Profile: the same, and Up and Down move through Ctrl+K's rows or the confirm (else they scroll, `profile_key`).
+        KeyBinding::new("escape", Dismiss, Some("TypingProfile")),
+        KeyBinding::new("ctrl-k", ToggleActions, Some("TypingProfile")),
+        KeyBinding::new("enter", Launch, Some("TypingProfile")),
+        KeyBinding::new("escape", Dismiss, Some("ProfilePanel")),
+        KeyBinding::new("ctrl-k", ToggleActions, Some("ProfilePanel")),
+        KeyBinding::new("enter", Launch, Some("ProfilePanel")),
+        KeyBinding::new("up", SelectPrev, Some("ProfilePanel")),
+        KeyBinding::new("down", SelectNext, Some("ProfilePanel")),
         // The settings window when no text field has focus.
         KeyBinding::new("up", SelectPrev, Some("Settings")),
         KeyBinding::new("down", SelectNext, Some("Settings")),
@@ -7347,7 +7401,7 @@ fn main() {
             if std::env::var_os("PROCAST_OPEN_SETTINGS").is_some() {
                 let _ = this.tx.unbounded_send(Msg::Tray(TrayCmd::Settings));
             }
-            // PROCAST_SHOW=root|clipboard|emoji|files|running with PROCAST_QUERY: opens there.
+            // PROCAST_SHOW=root|clipboard|emoji|files|running|typing|typing-profile with PROCAST_QUERY: opens there.
             if std::env::var_os("PROCAST_SHOW").is_some() {
                 let _ = this.tx.unbounded_send(Msg::Tray(TrayCmd::Open));
             }

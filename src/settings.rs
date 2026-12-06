@@ -119,6 +119,19 @@ const CLIPBOARD_KEEP: &[Opt] = &[
 const COLUMN_COUNTS: [i64; 4] = [3, 4, 5, 6];
 const SKIN_TONES: &[Opt] = &[("None", S("none")), ("Light", S("light")), ("Medium light", S("medium_light")), ("Medium", S("medium")), ("Medium dark", S("medium_dark")), ("Dark", S("dark"))];
 
+/// Settings → Typing Practice: the lesson kinds, the share of words that get capitals or
+/// punctuation, the letters unlocked by hand, the monospace fonts Windows ships, the speed units.
+const TYPING_MODES: &[Opt] = &[("Guided lessons", S("guided")), ("Common words", S("words")), ("Numbers", S("numbers")), ("Source code", S("code"))];
+const TYPING_REPEATS: &[Opt] = &[("1", N(1)), ("2", N(2)), ("3", N(3)), ("4", N(4)), ("5", N(5))];
+const TYPING_UNLOCKED: &[Opt] = &[("None", N(0)), ("1", N(1)), ("2", N(2)), ("3", N(3)), ("4", N(4)), ("5", N(5)), ("6", N(6)), ("8", N(8)), ("10", N(10)), ("15", N(15)), ("20", N(20))];
+const TYPING_PERCENT: &[Opt] = &[("Off", N(0)), ("10%", N(10)), ("25%", N(25)), ("50%", N(50)), ("75%", N(75)), ("100%", N(100))];
+const TYPING_LETTERS: &[Opt] = &[("50", N(50)), ("100", N(100)), ("150", N(150)), ("200", N(200)), ("300", N(300))];
+const TYPING_FONTS: &[Opt] = &[("Cascadia Mono", S("Cascadia Mono")), ("Consolas", S("Consolas")), ("Courier New", S("Courier New")), ("Lucida Console", S("Lucida Console"))];
+const TYPING_WHITESPACE: &[Opt] = &[("No whitespace", S("none")), ("Bar", S("bar")), ("Bullet", S("bullet"))];
+const TYPING_CURSORS: &[Opt] = &[("Block", S("block")), ("Box", S("box")), ("Line", S("line")), ("Underline", S("underline"))];
+const TYPING_UNITS: &[Opt] = &[("Words per minute", S("wpm")), ("Characters per minute", S("cpm")), ("Words per second", S("wps")), ("Characters per second", S("cps"))];
+const TYPING_GOALS: &[Opt] = &[("Off", N(0)), ("10 min", N(10)), ("15 min", N(15)), ("20 min", N(20)), ("30 min", N(30)), ("45 min", N(45)), ("60 min", N(60))];
+
 /// The fields a `[[list]]` table is edited by, with their labels and help.
 fn table_fields(list: &str) -> &'static [(&'static str, &'static str, &'static str)] {
     match list {
@@ -194,7 +207,7 @@ impl Row {
     }
 }
 
-const SECTIONS: [&str; 20] = [
+const SECTIONS: [&str; 21] = [
     "General",
     "Launcher",
     "Shortcuts",
@@ -213,12 +226,13 @@ const SECTIONS: [&str; 20] = [
     "Calendar",
     "Notes",
     "Games",
+    "Typing Practice",
     "YouTube Music",
     "Advanced",
 ];
 /// The sidebar icon of each section, in `SECTIONS` order. A feature's section takes its
 /// command's icon.
-const SECTION_ICONS: [&str; 20] = [
+const SECTION_ICONS: [&str; 21] = [
     design::g::SLIDERS_HORIZONTAL,
     design::g::SEARCH,
     design::g::KEYBOARD,
@@ -237,6 +251,7 @@ const SECTION_ICONS: [&str; 20] = [
     design::g::CALENDAR_CLOCK,
     design::g::NOTEBOOK_PEN,
     design::g::GAMEPAD_2,
+    design::g::KEYBOARD,
     design::g::AUDIO,
     design::g::WRENCH,
 ];
@@ -248,6 +263,7 @@ fn head(section: &str) -> Option<&'static str> {
         "Translator" => "Translate text with Google Translate, from the launcher or the selection.",
         "Calendar" => "Today's meetings in search, with a one-key join.",
         "Games" => "Turn HDR on by itself while you play.",
+        "Typing Practice" => "Adaptive typing lessons from keybr: options for lessons, typing and how the text looks.",
         "Focus" => "Block distracting apps and websites while you work.",
         "Screenshots" => "Find screenshots by the words in them.",
         "Notes" => "Quick notes in a floating window.",
@@ -609,6 +625,47 @@ fn rows(section: usize, exts: &[ext::Extension], text: &str) -> Vec<Row> {
                 row("Games", "games.list", Kind::List, "Program file names that always count as games, e.g. eldenring.exe. Full-screen D3D apps and borderless Steam, Epic, Xbox and Riot games are found by themselves.").with_icon(g::GAMEPAD_2),
             ],
         )]),
+        "Typing Practice" => groups(vec![
+            (
+                "Lessons",
+                vec![
+                    row("Lesson", "typing.mode", Kind::Choice(TYPING_MODES), "Guided lessons add one letter at a time as you get faster; the others type common words, numbers or source code.").with_icon(g::BOOK_OPEN),
+                    row("Target speed (WPM)", "typing.target_wpm", Kind::Number, "Words per minute a key must reach to count as learned, e.g. 35.").with_icon(g::GAUGE),
+                    row("Recover keys", "typing.recover_keys", Kind::Bool, "Unlock a new key only when the previous keys are also above the target speed.").with_icon(g::ROTATE_CCW),
+                    row("Keyboard order", "typing.keyboard_order", Kind::Bool, "Unlock letters in keyboard order (home row first) instead of by how common they are.").with_icon(g::KEYBOARD),
+                    row("Natural words", "typing.natural_words", Kind::Bool, "Prefer real words; made-up words fill in when too few real ones fit the letters.").with_icon(g::TYPE),
+                    row("Repeat words", "typing.repeat_words", Kind::Choice(TYPING_REPEATS), "How many times each word comes up in a row.").with_icon(g::REPEAT),
+                    row("Unlock letters by hand", "typing.unlock_more", Kind::Choice(TYPING_UNLOCKED), "Letters in the lesson beyond the ones you have earned.").with_icon(g::LIST_ORDERED),
+                    row("Capital letters", "typing.capitals", Kind::Choice(TYPING_PERCENT), "Share of words that start with a capital letter.").with_icon(g::HEADING),
+                    row("Punctuation", "typing.punctuation", Kind::Choice(TYPING_PERCENT), "Share of words followed by punctuation.").with_icon(g::QUOTE),
+                    row("Letters per lesson", "typing.lesson_letters", Kind::Choice(TYPING_LETTERS), "How long one lesson is.").with_icon(g::HASH),
+                ],
+            ),
+            (
+                "Typing",
+                vec![
+                    row("Stop on error", "typing.stop_on_error", Kind::Bool, "The cursor waits on a wrong key until you press the right one.").with_icon(g::OCTAGON_X),
+                    row("Forgive errors", "typing.forgive_errors", Kind::Bool, "A wrong or skipped letter is fixed by itself once the next letters match.").with_icon(g::ERASER),
+                    row("Space skips words", "typing.space_skips_words", Kind::Bool, "Space in the middle of a word jumps to the next word.").with_icon(g::SKIP_FORWARD),
+                ],
+            ),
+            (
+                "Text appearance",
+                vec![
+                    row("Font", "typing.font", Kind::Choice(TYPING_FONTS), "The monospace font of the lesson.").with_icon(g::TYPE),
+                    row("Whitespace", "typing.whitespace", Kind::Choice(TYPING_WHITESPACE), "How a space is drawn in the lesson.").with_icon(g::MINUS),
+                    row("Cursor", "typing.cursor", Kind::Choice(TYPING_CURSORS), "The shape of the cursor on the next letter.").with_icon(g::TEXT_CURSOR_INPUT),
+                    row("Smooth cursor", "typing.smooth_cursor", Kind::Bool, "The cursor glides to the next letter instead of jumping.").with_icon(g::SPARKLES),
+                ],
+            ),
+            (
+                "Miscellaneous",
+                vec![
+                    row("Speed unit", "typing.speed_unit", Kind::Choice(TYPING_UNITS), "How speed is shown in lessons and results.").with_icon(g::TIMER),
+                    row("Daily goal", "typing.daily_goal", Kind::Choice(TYPING_GOALS), "Minutes of practice a day to aim for.").with_icon(g::STAR),
+                ],
+            ),
+        ]),
         "Focus" => groups(vec![(
             "Sessions",
             vec![
@@ -1430,8 +1487,11 @@ impl Settings {
                     )
                 };
                 let labelled = !group.is_empty();
+                // flex_none: in the scrolling page a card keeps its height; shrunk, overflow_hidden
+                // would clip its rows (a long page like Typing Practice showed one row a card).
                 out.push(
                     div()
+                        .flex_none()
                         .flex()
                         .flex_col()
                         .rounded(px(design::r::MD))
@@ -1445,6 +1505,7 @@ impl Settings {
             }
             out.push(
                 div()
+                    .flex_none()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -1833,16 +1894,16 @@ mod tests {
     #[test]
     fn long_choice_rows_stack() {
         let labels: Vec<String> = (0..SECTIONS.len()).flat_map(|s| rows(s, &[], "")).filter(|r| stacked(&r.kind)).map(|r| r.label).collect();
-        assert_eq!(labels, ["Hyper key", "Keep the last search", "An app's hotkey", "Keep entries for", "Speed", "Sound", "Skin tone", "Keep screenshots for", "Remind me before"]);
+        assert_eq!(labels, ["Hyper key", "Keep the last search", "An app's hotkey", "Keep entries for", "Speed", "Sound", "Skin tone", "Keep screenshots for", "Remind me before", "Lesson", "Unlock letters by hand", "Capital letters", "Punctuation", "Font", "Speed unit", "Daily goal"]);
         assert!(stacked(&Kind::Category));
     }
 
-    const FEATURES: [&str; 6] = ["Translator", "Screenshots", "Focus", "Calendar", "Notes", "Games"];
+    const FEATURES: [&str; 7] = ["Translator", "Screenshots", "Focus", "Calendar", "Notes", "Games", "Typing Practice"];
 
     #[test]
     fn feature_sections_follow_extensions_in_order() {
         let at = SECTIONS.iter().position(|s| *s == "Extensions").unwrap();
-        assert_eq!(SECTIONS[at + 1..at + 7], FEATURES);
+        assert_eq!(SECTIONS[at + 1..at + 8], FEATURES);
         assert_eq!(SECTIONS.last(), Some(&"Advanced"));
     }
 
@@ -2035,5 +2096,61 @@ mod tests {
         };
         assert_eq!(label(false), ("Foreground watcher: stopped".into(), design::g::EYE));
         assert_eq!(label(true).0, "Foreground watcher: running");
+    }
+
+    /// The `Typing Practice` rows.
+    fn typing_rows() -> Vec<Row> {
+        rows(SECTIONS.iter().position(|x| *x == "Typing Practice").unwrap(), &[], "")
+    }
+
+    #[test]
+    fn typing_options_write_values_the_config_reads_back() {
+        let cfg = config::parse("[typing]\ntarget_wpm = 40").unwrap();
+        assert_eq!(cfg.typing.target_wpm, 40.0, "an integer reads into the f64 field");
+        let cfg = config::parse("[typing]\ntarget_wpm = 60.4").unwrap();
+        assert_eq!(cfg.typing.target_wpm, 60.4);
+        let page = typing_rows();
+        assert_eq!(page.len(), 19);
+        for r in &page {
+            if let Kind::Choice(opts) = r.kind {
+                for o in opts {
+                    let text = config::write_value("", &r.path, o.1.value()).unwrap();
+                    let t = config::parse(&text).unwrap().typing;
+                    assert_eq!(config::shown_value(&text, &r.path), o.1.text(), "{} › {}", r.label, o.0);
+                    // the field holds what the option wrote
+                    let held = match r.path[1].as_str() {
+                        "mode" => t.mode,
+                        "font" => t.font,
+                        "whitespace" => t.whitespace,
+                        "cursor" => t.cursor,
+                        "speed_unit" => t.speed_unit,
+                        "repeat_words" => t.repeat_words.to_string(),
+                        "unlock_more" => t.unlock_more.to_string(),
+                        "capitals" => t.capitals.to_string(),
+                        "punctuation" => t.punctuation.to_string(),
+                        "lesson_letters" => t.lesson_letters.to_string(),
+                        "daily_goal" => t.daily_goal.to_string(),
+                        k => panic!("typing.{k} is a Choice the test does not know"),
+                    };
+                    assert_eq!(held, o.1.text(), "{} › {}", r.label, o.0);
+                }
+            }
+        }
+        // Every key of the section is a real `[typing]` key: the template's own value reads back.
+        for r in &page {
+            assert!(!config::shown_value("", &r.path).is_empty(), "{} has a default in the template", r.label);
+        }
+    }
+
+    #[test]
+    fn a_typing_choice_with_a_value_it_does_not_offer_shows_the_default() {
+        let page = typing_rows();
+        let row = |key: &str| page.iter().find(|r| r.path[1] == key).unwrap();
+        let Kind::Choice(opts) = row("lesson_letters").kind else { panic!("Letters per lesson is a Choice") };
+        let path = &row("lesson_letters").path;
+        assert_eq!(choice_at(opts, "120", path), Some(1), "an unlisted 120 shows the default 100");
+        assert_eq!(choice_at(opts, "200", path), Some(3));
+        assert_eq!(row("target_wpm").kind, Kind::Number, "a keybr 60.4 stays as typed");
+        assert_eq!(config::shown_value("[typing]\ntarget_wpm = 60.4\n", &row("target_wpm").path), "60.4");
     }
 }

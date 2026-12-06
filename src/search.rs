@@ -142,6 +142,10 @@ pub enum Act {
     ExportScreenTime,
     /// Screen Time: write `[screen_time] enabled = true`.
     EnableScreenTime,
+    /// Something in Typing Practice (see typing_view.rs).
+    Typing(crate::typing_view::TypingAct),
+    /// Something on the Typing Profile page (see typing_profile.rs).
+    TypingProfile(crate::typing_profile::ProfileAct),
     /// A row with nothing to do (loading, empty views).
     None,
 }
@@ -173,8 +177,10 @@ impl Act {
             Act::PinClip(_, false) => "Unpin Entry",
             Act::Paste(_) | Act::Clip(_) | Act::Snippet(_) => "Paste",
             Act::DeleteClip(_) => "Delete Entry",
-            Act::Cmd(Cmd::SearchFiles | Cmd::ClipboardHistory | Cmd::Emoji | Cmd::InstallExtension | Cmd::BrowseStore | Cmd::QuitApps | Cmd::AskAi | Cmd::SearchScreenshots | Cmd::OpenNotes | Cmd::SearchNotes | Cmd::RecentlyDeletedNotes | Cmd::ScreenTime | Cmd::ScreenTimeWeek | Cmd::YtMusic(_)) => "Open",
+            Act::Cmd(Cmd::SearchFiles | Cmd::ClipboardHistory | Cmd::Emoji | Cmd::InstallExtension | Cmd::BrowseStore | Cmd::QuitApps | Cmd::AskAi | Cmd::SearchScreenshots | Cmd::OpenNotes | Cmd::SearchNotes | Cmd::RecentlyDeletedNotes | Cmd::ScreenTime | Cmd::ScreenTimeWeek | Cmd::YtMusic(_) | Cmd::TypingPractice | Cmd::TypingProfile) => "Open",
             Act::Music(act) => act.label(),
+            Act::Typing(act) => act.label(),
+            Act::TypingProfile(act) => act.label(),
             Act::Cmd(Cmd::CreateNote) => "Create Note",
             Act::OpenNote(_) => "Open Note",
             Act::RestoreNote(_) => "Restore",
@@ -226,7 +232,7 @@ impl Act {
 
     /// Removes or ends something; the action panel draws these in `danger`.
     pub fn destructive(&self) -> bool {
-        matches!(self, Act::DeleteClip(_) | Act::UninstallExt(_) | Act::ForceQuit(_) | Act::DeleteLangSet(_) | Act::DeleteShot(_) | Act::PurgeNote(_)) || matches!(self, Act::Cmd(c) if c.destructive())
+        matches!(self, Act::DeleteClip(_) | Act::UninstallExt(_) | Act::ForceQuit(_) | Act::DeleteLangSet(_) | Act::DeleteShot(_) | Act::PurgeNote(_) | Act::Typing(crate::typing_view::TypingAct::Reset) | Act::TypingProfile(crate::typing_profile::ProfileAct::Reset)) || matches!(self, Act::Cmd(c) if c.destructive())
     }
 }
 
