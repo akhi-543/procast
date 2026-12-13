@@ -1,6 +1,7 @@
 //! Typing Practice in the launcher (lessons in `typing.rs`), laid out like keybr's practice
 //! page: metrics, every key on its speed colour, the current key's numbers, accuracy streaks
-//! and the daily goal above the lesson, which sits centred in the space under them. Keys
+//! and the daily goal above the lesson, whose lines that fit sit centred in the space under
+//! them, moving up as the cursor goes down. Keys
 //! go straight to the lesson (`typing_key`); the `[typing]` options shape how they are taken
 //! (`Rules`), how the text looks (`lesson_text`) and which lesson is made (`typing_sync`).
 
@@ -33,6 +34,10 @@ const TEXT_SIZE: f32 = 28.;
 const TEXT_LINE: f32 = 42.;
 /// The lesson's width: narrower than the window, so it sits in from both sides.
 const TEXT_W: f32 = 640.;
+/// The most lesson lines shown at once.
+const MAX_LINES: usize = 3;
+/// How far the box cursor reaches past its character; the lesson's clip leaves room for it.
+const EDGE: f32 = 2.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TypingAct {
@@ -195,6 +200,7 @@ impl Launcher {
         s.progress = Progress::new(&text, Rules::from(cfg));
         s.made_with = cfg.clone();
         s.caret.snap.set(true);
+        s.caret.first.set(0);
     }
 
     /// Takes in `[typing]` changes made meanwhile (Settings, Ctrl+K): the input rules apply to
@@ -317,20 +323,48 @@ impl Launcher {
 
     pub fn typing_view(&self, t: &Tokens) -> AnyElement {
         let Some(d) = &self.typing.data else { return div().flex_1().into_any_element() };
-        let (cfg, p) = (&self.cfg.typing, &self.typing.progress);
+        let (cfg, p, caret) = (&self.cfg.typing, &self.typing.progress, &self.typing.caret);
+        let (lines, first, fit) = (caret.lines.get().unwrap_or(MAX_LINES), caret.first.get(), caret.clone());
+        // The whole lines that fit, the lesson moved up so the cursor's line shows.
+        let clip = div()
+            .flex_none()
+            .w_full()
+            .max_w(px(TEXT_W + 2. * EDGE))
+            .h(px(TEXT_LINE * lines as f32 + 2. * EDGE))
+            .p(px(EDGE))
+            .overflow_hidden()
+            .child(lesson_text(p, cfg, caret, t).top(px(-TEXT_LINE * first as f32)));
         div()
             .id("typing")
             .flex_1()
             .min_h_0()
             .w_full()
+            // Only a window too short for the indicators and one line scrolls.
             .overflow_y_scroll()
             .p(px(sp::S24))
             .flex()
             .flex_col()
             .gap(px(sp::S24))
             .child(indicators(d, cfg, t))
-            // The lesson in the middle of the space left under the indicators.
-            .child(div().flex_1().flex().flex_col().justify_center().items_center().child(lesson_text(p, cfg, &self.typing.caret, t)))
+            // The lesson in the middle of the space left under the indicators, measured for
+            // the lines the next frame shows.
+            .child(
+                div()
+                    .id("lesson-room")
+                    .on_prepaint(move |room, window, _| {
+                        let n = Some(fit_lines(room.bounds.size.height / px(TEXT_LINE)));
+                        if fit.lines.replace(n) != n {
+                            window.request_animation_frame();
+                        }
+                    })
+                    .flex_1()
+                    .min_h(px(TEXT_LINE))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .items_center()
+                    .child(clip),
+            )
             .into_any_element()
     }
 }
@@ -537,6 +571,18 @@ fn run(g: &[Glyph], (space, visible): (char, bool), shape: Shape, t: &Tokens) ->
     StyledText::new(s).with_highlights(highlights)
 }
 
+/// How many whole lesson lines fit in a space `room` lines tall: one to `MAX_LINES`.
+fn fit_lines(room: f32) -> usize {
+    (room.floor() as usize).clamp(1, MAX_LINES)
+}
+
+/// The first lesson line shown when `lines` of its `total` fit and the cursor is on line
+/// `cursor`: the line before the cursor's stays in view (when two fit), and at the end the
+/// last lines fill the box.
+fn first_line(cursor: usize, total: usize, lines: usize) -> usize {
+    cursor.saturating_sub(usize::from(lines > 1)).min(total.saturating_sub(lines))
+}
+
 /// The lesson in large type in the chosen font, spaces as the chosen mark: typed letters
 /// faint, wrong ones in `danger`, the next one under the cursor. Each word wraps as a whole
 /// with its trailing space, and full lines are spread to both edges. The cursor is drawn under the text by `Caret`, at the place the
@@ -564,7 +610,7 @@ fn lesson_text(p: &Progress, cfg: &Typing, caret: &Rc<Caret>, t: &Tokens) -> gpu
         _ => div().flex().flex_grow(1.).child(piece(w)),
     });
     let (caret, glide, color) = (caret.clone(), cfg.smooth_cursor, t.accent);
-    let cursor = canvas(|_, _, _| (), move |_, (), window, cx| caret.paint(shape, glide, color, window, cx)).absolute().size_full();
+    let cursor = canvas(|_, _, _| (), move |lesson, (), window, cx| caret.paint(lesson, shape, glide, color, window, cx)).absolute().size_full();
     // The last line is not stretched: this spacer takes nearly all of its free width.
     let end = div().flex_grow(10000.);
     div()
@@ -584,15 +630,21 @@ fn lesson_text(p: &Progress, cfg: &Typing, caret: &Rc<Caret>, t: &Tokens) -> gpu
 
 /// The cursor on screen. The cursor character's box is found while the frame is prepared
 /// (`target`), and the cursor drawn after, under the text: it jumps there, or glides from where
-/// it was in the time keybr takes (a character at 120 wpm).
+/// it was in the time keybr takes (a character at 120 wpm). Its line picks the lesson lines
+/// shown around it.
 #[derive(Default)]
 pub struct Caret {
     target: Cell<Option<Bounds<Pixels>>>,
+    /// The glide, in the lesson's own coordinates, so the cursor moves with the text.
     from: Cell<Option<Bounds<Pixels>>>,
     to: Cell<Option<Bounds<Pixels>>>,
     since: Cell<Option<Instant>>,
     /// A new lesson: the cursor appears at its place instead of gliding there.
     snap: Cell<bool>,
+    /// How many lesson lines fit under the indicators, as last measured.
+    lines: Cell<Option<usize>>,
+    /// The first lesson line shown: the lesson moves up this many lines in its clip.
+    first: Cell<usize>,
 }
 
 const GLIDE: Duration = Duration::from_millis(100);
@@ -625,14 +677,20 @@ impl Caret {
         (self.here(now).unwrap_or(target), self.since.get().is_some_and(|s| now.saturating_duration_since(s) < GLIDE))
     }
 
-    fn paint(&self, shape: Shape, glide: bool, color: Hsla, window: &mut Window, cx: &mut App) {
+    /// Draws the cursor in the `lesson`'s box, and picks the lines the next frame shows.
+    fn paint(&self, lesson: Bounds<Pixels>, shape: Shape, glide: bool, color: Hsla, window: &mut Window, cx: &mut App) {
         // No cursor character this frame (the lesson ended): the next place is a fresh start.
         let Some(target) = self.target.take() else { return self.to.set(None) };
+        let target = target - lesson.origin;
+        let line = |y: Pixels| (y / px(TEXT_LINE)).round() as usize;
+        let first = first_line(line(target.origin.y), line(lesson.size.height), self.lines.get().unwrap_or(MAX_LINES));
+        let shift = self.first.replace(first) != first;
         let (b, moving) = self.place(target, Instant::now(), glide && !cx.reduce_motion());
-        if moving {
+        if moving || shift {
             window.request_animation_frame();
         }
-        let edge = px(2.);
+        let b = b + lesson.origin;
+        let edge = px(EDGE);
         let quad = match shape {
             Shape::Block => PaintQuad::new(b).background(color).corner_radii(px(r::XS)),
             Shape::Box => PaintQuad::new(Bounds::new(point(b.origin.x - edge, b.origin.y - edge), gpui::size(b.size.width + edge * 2., b.size.height + edge * 2.))).border_widths(px(1.5)).border_color(color).corner_radii(px(r::XS)),
@@ -710,6 +768,25 @@ mod tests {
         assert!(!same(Typing { target_wpm: 40., ..base.clone() }));
         assert!(!same(Typing { capitals: 20, ..base.clone() }));
         assert!(!same(Typing { lesson_letters: 200, ..base.clone() }));
+    }
+
+    #[test]
+    fn the_lesson_shows_the_whole_lines_that_fit_one_to_three() {
+        // The space under the indicators, in lines: below one still shows the cursor's line.
+        assert_eq!([0., 0.4, 1.9, 2., 3.7, 9.].map(fit_lines), [1, 1, 1, 2, 3, 3]);
+    }
+
+    #[test]
+    fn the_cursor_line_stays_in_view() {
+        let firsts = |total: usize, lines: usize| (0..total).map(|c| first_line(c, total, lines)).collect::<Vec<_>>();
+        // Three lines of five: the cursor starts on the top line, stays on the second in the
+        // middle, and the last three lines fill the box at the end.
+        assert_eq!(firsts(5, 3), [0, 0, 1, 2, 2]);
+        assert_eq!(firsts(4, 2), [0, 0, 1, 2]);
+        // A lesson shorter than the box never moves.
+        assert_eq!(firsts(2, 3), [0, 0]);
+        // One line: the cursor's.
+        assert_eq!(firsts(3, 1), [0, 1, 2]);
     }
 
     #[test]
