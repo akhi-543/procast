@@ -148,6 +148,11 @@ fn table_fields(list: &str) -> &'static [(&'static str, &'static str, &'static s
     }
 }
 
+/// The page a `[[list]]` table is edited on.
+fn table_page(list: &str) -> &'static str {
+    if list == "snippet" { "Snippets" } else { "Quicklinks" }
+}
+
 /// A snippet's text edits on one line, with "\n" for its line breaks.
 fn multiline(path: &[String]) -> bool {
     matches!(path, [list, _, field] if list == "snippet" && field == "text")
@@ -190,6 +195,19 @@ fn key_of(it: &Item) -> String {
     it.key.clone().unwrap_or_default()
 }
 
+/// Whether `hay` holds every word of `query`, ignoring case: the Shortcuts filter and the
+/// settings search.
+fn has_words(query: &str, hay: &str) -> bool {
+    let hay = hay.to_lowercase();
+    query.split_whitespace().all(|w| hay.contains(&w.to_lowercase()))
+}
+
+/// A Shortcuts row for item `i`: its alias input, hotkey and on/off switch.
+fn command_row(i: usize, it: &Item, group: &str) -> Row {
+    let help = [category(it).trim_end_matches('s'), &it.subtitle].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    Row { label: it.title.clone(), help, path: vec!["launcher".into(), "aliases".into(), key_of(it)], kind: Kind::Command(i), group: group.into(), icon: "" }
+}
+
 struct Row {
     label: String,
     help: String,
@@ -207,7 +225,7 @@ impl Row {
     }
 }
 
-const SECTIONS: [&str; 21] = [
+const SECTIONS: [&str; 22] = [
     "General",
     "Launcher",
     "Shortcuts",
@@ -223,6 +241,7 @@ const SECTIONS: [&str; 21] = [
     "Translator",
     "Screenshots",
     "Focus",
+    "Screen Time",
     "Calendar",
     "Notes",
     "Games",
@@ -232,7 +251,7 @@ const SECTIONS: [&str; 21] = [
 ];
 /// The sidebar icon of each section, in `SECTIONS` order. A feature's section takes its
 /// command's icon.
-const SECTION_ICONS: [&str; 21] = [
+const SECTION_ICONS: [&str; 22] = [
     design::g::SLIDERS_HORIZONTAL,
     design::g::SEARCH,
     design::g::KEYBOARD,
@@ -248,6 +267,7 @@ const SECTION_ICONS: [&str; 21] = [
     design::g::LANGUAGES,
     design::g::SCAN_SEARCH,
     design::g::SHIELD_CHECK,
+    design::g::MONITOR,
     design::g::CALENDAR_CLOCK,
     design::g::NOTEBOOK_PEN,
     design::g::GAMEPAD_2,
@@ -265,6 +285,7 @@ fn head(section: &str) -> Option<&'static str> {
         "Games" => "Turn HDR on by itself while you play.",
         "Typing Practice" => "Adaptive typing lessons from keybr: options for lessons, typing and how the text looks.",
         "Focus" => "Block distracting apps and websites while you work.",
+        "Screen Time" => "See where your time goes, by app, website and category.",
         "Screenshots" => "Find screenshots by the words in them.",
         "Notes" => "Quick notes in a floating window.",
         _ => return None,
@@ -572,15 +593,21 @@ fn rows(section: usize, exts: &[ext::Extension], text: &str) -> Vec<Row> {
             groups(vec![("Mode", vec![row("Colour mode", "theme.mode", Kind::Choice(COLOUR_MODES), "System follows the light or dark setting of Windows.")]), ("Colours", colours)])
         }
         "Extensions" => {
-            let mut r = groups(vec![(
-                "Extensions",
-                vec![
-                    row("Background commands", "extensions.background", Kind::Bool, "Let commands that refresh on a schedule (e.g. every 5 minutes) run while procast is closed."),
-                    row("Tray icons", "extensions.menu_bar", Kind::Bool, "Show menu-bar commands as icons in the notification area."),
-                    row("Node.js", "extensions.node", Kind::Text, "The node program that runs extensions; \"node\" uses the one on your PATH. Needs version 22 or later."),
-                    row("Memory per command (MB)", "extensions.memory_mb", Kind::Number, "A command using more than this is stopped, e.g. 256."),
-                ],
-            )]);
+            let mut r = groups(vec![
+                (
+                    "Extensions",
+                    vec![
+                        row("Background commands", "extensions.background", Kind::Bool, "Let commands that refresh on a schedule (e.g. every 5 minutes) run while procast is closed."),
+                        row("Tray icons", "extensions.menu_bar", Kind::Bool, "Show menu-bar commands as icons in the notification area."),
+                        row("Node.js", "extensions.node", Kind::Text, "The node program that runs extensions; \"node\" uses the one on your PATH. Needs version 22 or later."),
+                        row("Memory per command (MB)", "extensions.memory_mb", Kind::Number, "A command using more than this is stopped, e.g. 256."),
+                    ],
+                ),
+                (
+                    "Script commands",
+                    vec![row("Script folders", "scripts.dirs", Kind::List, "Raycast-style scripts (.ps1 .py .js .bat .cmd) in these folders become commands, e.g. D:\\Scripts. With none, %APPDATA%\\procast\\scripts.")],
+                ),
+            ]);
             for x in exts {
                 let mut seen = vec![];
                 for p in x.prefs.iter().chain(x.commands.iter().flat_map(|c| c.prefs.iter())) {
@@ -606,18 +633,24 @@ fn rows(section: usize, exts: &[ext::Extension], text: &str) -> Vec<Row> {
             }
             r
         }
-        "Translator" => groups(vec![(
-            "Languages",
-            vec![
-                row("Translate from", "translator.from", Kind::Language(&[("Auto-Detect", S("auto"))]), "The language you type in; Auto-Detect lets Google tell.").with_icon(g::LANGUAGES),
-                row("Primary language", "translator.primary", Kind::Language(&[]), "What Translate turns your text into.").with_icon(g::LANGUAGES),
-                row("Secondary language", "translator.secondary", Kind::Language(&[("None", S(""))]), "A second translation under the first.").with_icon(g::LANGUAGES),
-                row("Fill with selected text", "translator.fill_selection", Kind::Bool, "Translate opens with the text selected in the app you came from.").with_icon(g::TEXT_CURSOR_INPUT),
-                row("Default action", "translator.action", Kind::Choice(&[("Copy", S("copy")), ("Paste", S("paste"))]), "What Enter does with a translation; Ctrl+Enter does the other.").with_icon(g::CLIPBOARD_PASTE),
-                row("Cross-language results first", "translator.cross_first", Kind::Bool, "A translation into the language you typed in goes last.").with_icon(g::ARROW_UP_DOWN),
-                row("HTTP proxy", "translator.proxy", Kind::Text, "Reach Google Translate through this proxy, e.g. http://127.0.0.1:8080. Empty: none.").with_icon(g::NETWORK),
-            ],
-        )]),
+        "Translator" => groups(vec![
+            (
+                "Languages",
+                vec![
+                    row("Translate from", "translator.from", Kind::Language(&[("Auto-Detect", S("auto"))]), "The language you type in; Auto-Detect lets Google tell.").with_icon(g::LANGUAGES),
+                    row("Primary language", "translator.primary", Kind::Language(&[]), "What Translate turns your text into.").with_icon(g::LANGUAGES),
+                    row("Secondary language", "translator.secondary", Kind::Language(&[("None", S(""))]), "A second translation under the first.").with_icon(g::LANGUAGES),
+                    row("Fill with selected text", "translator.fill_selection", Kind::Bool, "Translate opens with the text selected in the app you came from.").with_icon(g::TEXT_CURSOR_INPUT),
+                    row("Default action", "translator.action", Kind::Choice(&[("Copy", S("copy")), ("Paste", S("paste"))]), "What Enter does with a translation; Ctrl+Enter does the other.").with_icon(g::CLIPBOARD_PASTE),
+                    row("Cross-language results first", "translator.cross_first", Kind::Bool, "A translation into the language you typed in goes last.").with_icon(g::ARROW_UP_DOWN),
+                    row("HTTP proxy", "translator.proxy", Kind::Text, "Reach Google Translate through this proxy, e.g. http://127.0.0.1:8080. Empty: none.").with_icon(g::NETWORK),
+                ],
+            ),
+            (
+                "Dictionary",
+                vec![row("Define words", "dictionary.enabled", Kind::Bool, "Type define and a word in root search for its meanings, offline, e.g. define dog. The word list (16 MB) downloads on first use.").with_icon(g::BOOK_OPEN)],
+            ),
+        ]),
         "Games" => groups(vec![(
             "Games",
             vec![
@@ -673,6 +706,15 @@ fn rows(section: usize, exts: &[ext::Extension], text: &str) -> Vec<Row> {
                 row("Allow all websites", "focus.allow_all_on_empty_sites", Kind::Bool, "When a browser is allowed but no sites are listed").with_icon(g::GLOBE),
                 row("Reopen closed apps", "focus.restore_apps", Kind::Bool, "When the session ends").with_icon(g::ROTATE_CCW),
                 row("Play sound", "focus.sound", Kind::Bool, "").with_icon(g::VOLUME_2),
+            ],
+        )]),
+        "Screen Time" => groups(vec![(
+            "Screen Time",
+            vec![
+                row("Track screen time", "screen_time.enabled", Kind::Bool, "Record which app and website is in front, idle time left out. Websites need the procast browser extension.").with_icon(g::MONITOR),
+                row("Productive categories", "screen_time.productive", Kind::List, "Focus categories the dashboard counts as productive, e.g. Development.").with_icon(g::THUMBS_UP),
+                row("Distracting categories", "screen_time.distracting", Kind::List, "Focus categories the dashboard counts as distracting, e.g. Social.").with_icon(g::THUMBS_DOWN),
+                row("Weekly summary", "screen_time.weekly_summary", Kind::Bool, "A notice on Monday with last week's total.").with_icon(g::BELL),
             ],
         )]),
         "Calendar" => {
@@ -731,6 +773,29 @@ fn rows(section: usize, exts: &[ext::Extension], text: &str) -> Vec<Row> {
     }
 }
 
+/// Whether settings search lists row `r` of section `name`: its label, help, group or section
+/// name holds every word of `query`. A Filter row only narrows its page, so never.
+fn found(query: &str, name: &str, r: &Row) -> bool {
+    r.kind != Kind::Filter && has_words(query, &format!("{} {} {} {name}", r.label, r.help, r.group))
+}
+
+/// Settings search: every section's `found` rows, each group titled "Section › Group" (just
+/// "Section" when the group has no name or repeats it); then the Shortcuts commands, by name and
+/// alias, last because they outnumber the settings.
+fn search(query: &str, exts: &[ext::Extension], text: &str, items: &[Item]) -> Vec<Row> {
+    let mut out = vec![];
+    for (s, name) in SECTIONS.iter().enumerate() {
+        for r in rows(s, exts, text) {
+            if found(query, name, &r) {
+                let group = if r.group.is_empty() || r.group == *name { name.to_string() } else { format!("{name} › {}", r.group) };
+                out.push(Row { group, ..r });
+            }
+        }
+    }
+    out.extend(items.iter().enumerate().filter(|(_, it)| has_words(query, &format!("{} {}", it.title, it.alias))).map(|(i, it)| command_row(i, it, "Shortcuts")));
+    out
+}
+
 /// A GPUI keystroke -> the hotkey syntax config.toml uses ("Ctrl+Alt+K").
 fn hotkey_from(ev: &KeyDownEvent) -> Option<String> {
     let k = &ev.keystroke;
@@ -761,6 +826,11 @@ pub struct Settings {
     items: Vec<Item>,
     category: usize,
     filter: String,
+    /// The sidebar's search, as typed; while it has words the content area lists `search`.
+    query: String,
+    search: Entity<EditableTextState>,
+    /// Kept apart from `_subs`, which `build_inputs` clears.
+    _search: Subscription,
     /// To tell the launcher what a button asked for.
     tx: UnboundedSender<Msg>,
     /// The file index line, kept current by the launcher.
@@ -804,10 +874,26 @@ impl Settings {
                 cx.notify();
             }
         });
+        let search = cx.new(|cx| EditableTextState::new(StringStorage::default(), cx));
+        let _search = cx.subscribe(&search, |this, input, _: &TextChanged, cx| {
+            let query = input.read(cx).as_str().to_string();
+            if query != this.query {
+                // The results replace the rows: the selected one saves first.
+                this.commit(cx);
+                this.recording = false;
+                this.query = query;
+                this.selected = 0;
+                this.build_inputs(cx);
+                cx.notify();
+            }
+        });
         let mut this = Self {
             menu: None,
             menu_input,
             _menu_filter,
+            query: String::new(),
+            search,
+            _search,
             text: std::fs::read_to_string(config::path()).unwrap_or_default(),
             tx,
             index_status,
@@ -838,9 +924,14 @@ impl Settings {
     /// Fresh launcher items when the window is brought back; rows keep their indices
     /// until the section is next entered.
     pub fn set_items(&mut self, items: Vec<Item>) {
-        if SECTIONS[self.section] != "Shortcuts" {
+        if SECTIONS[self.section] != "Shortcuts" && !self.searching() {
             self.items = items;
         }
+    }
+
+    /// Whether the content area lists search results instead of the section.
+    fn searching(&self) -> bool {
+        !self.query.trim().is_empty()
     }
 
     /// The launcher wrote config.toml (Add Calendar): the Calendars list shows the new feed.
@@ -853,12 +944,15 @@ impl Settings {
     }
 
     fn rows(&self) -> Vec<Row> {
+        if self.searching() {
+            return search(&self.query, &self.exts, &self.text, &self.items);
+        }
         if SECTIONS[self.section] == "Shortcuts" {
             return self.shortcut_rows();
         }
         let section = SECTIONS[self.section];
         let mut out = rows(self.section, &self.exts, &self.text);
-        if !matches!(section, "Translator" | "Screenshots" | "Focus" | "Notes") {
+        if !matches!(section, "Translator" | "Screenshots" | "Focus" | "Screen Time" | "Notes") {
             return out;
         }
         // Then its commands (their subtitle is the section's name), each with its alias and hotkey.
@@ -883,12 +977,9 @@ impl Settings {
             Row { label: "Find".into(), help: "Type part of a name or alias.".into(), path: vec!["shortcuts-filter".into()], kind: Kind::Filter, group: String::new(), icon: "" },
         ];
         let want = CATEGORIES[self.category];
-        let words: Vec<String> = self.filter.split_whitespace().map(str::to_lowercase).collect();
         for (i, it) in self.items.iter().enumerate() {
-            let hay = format!("{} {} {}", it.title, it.subtitle, it.alias).to_lowercase();
-            if (want == "All" || category(it) == want) && words.iter().all(|w| hay.contains(w.as_str())) {
-                let help = [category(it).trim_end_matches('s'), &it.subtitle].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                out.push(Row { label: it.title.clone(), help, path: vec!["launcher".into(), "aliases".into(), key_of(it)], kind: Kind::Command(i), group: if self.category == 0 { "Everything" } else { CATEGORIES[self.category] }.into(), icon: "" });
+            if (want == "All" || category(it) == want) && has_words(&self.filter, &format!("{} {} {}", it.title, it.subtitle, it.alias)) {
+                out.push(command_row(i, it, if self.category == 0 { "Everything" } else { CATEGORIES[self.category] }));
             }
         }
         out
@@ -996,6 +1087,12 @@ impl Settings {
 
     /// Adds, copies or deletes a snippet or quicklink, then selects what changed.
     fn edit_table(&mut self, list: &'static str, edit: config::TableEdit, window: &mut Window, cx: &mut Context<Self>) {
+        // From search results, first the list's own page: there the new or copied one shows and the
+        // selection after a delete stays in that list. Before the edit, so the commit leaving search
+        // can't write a stale input onto the row that takes a deleted one's place.
+        if self.searching() {
+            self.show_section(table_page(list), window, cx);
+        }
         let (verb, removed) = match edit {
             config::TableEdit::Add(_) => ("added", None),
             config::TableEdit::Duplicate(_) => ("copied", None),
@@ -1026,6 +1123,12 @@ impl Settings {
     /// Delete (or the row's bin) on calendar `i`: removed only while config.toml still has
     /// that address there; any other failure says no more than "Couldn't save config.toml".
     fn delete_feed(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // From search results, first the Calendar page with this calendar's row selected (calendars
+        // lead it), so the selection after the delete is the next calendar, not an unrelated result.
+        if self.searching() {
+            self.show_section("Calendar", window, cx);
+            self.selected = i;
+        }
         let url = config::shown_value(&self.text, &["calendar_feed".into(), i.to_string(), "url".into()]);
         match crate::calendar::save_feeds(&config::path(), |t| crate::calendar::remove_feed(t, i, &url)) {
             Ok((_, text)) => {
@@ -1098,6 +1201,11 @@ impl Settings {
         // Inputs are built for every row the table can show.
         self.filter.clear();
         self.category = 0;
+        // A section shown ends the search (Esc shows the one it was typed over).
+        if !self.query.is_empty() {
+            self.query.clear();
+            self.search.update(cx, |s, cx| s.emplace("", cx));
+        }
         self.build_inputs(cx);
         self.focus_row(window, cx);
     }
@@ -1222,9 +1330,20 @@ impl Settings {
         if self.menu.is_some() {
             return;
         }
+        let k = &ev.keystroke;
+        // Ctrl+F from anywhere, or a character typed with no text field focused, goes to the search.
+        let plain = !(k.modifiers.control || k.modifiers.alt || k.modifiers.platform);
+        let typed = k.key_char.as_deref().filter(|c| plain && !c.trim().is_empty() && self.focus.is_focused(window));
+        if !self.recording && (typed.is_some() || k.modifiers.control && !k.modifiers.alt && k.key == "f") {
+            window.focus(&self.search.focus_handle(cx), cx);
+            self.search.update(cx, |s, cx| match typed {
+                Some(c) => s.emplace(&format!("{}{c}", self.query), cx),
+                None => s.select_document(cx),
+            });
+            return cx.stop_propagation();
+        }
         let rows = self.rows();
         let Some(r) = rows.get(self.selected) else { return };
-        let k = &ev.keystroke;
         if !self.recording {
             match r.kind {
                 Kind::Command(i) if k.modifiers.control && k.key == "d" => self.toggle_enabled(i, cx),
@@ -1624,6 +1743,7 @@ impl Render for Settings {
             "procast-settings.json",
             serde_json::json!({
                 "section": SECTIONS[self.section],
+                "query": self.query,
                 "selected": self.selected,
                 "rows": rows.iter().map(|r| &r.label).collect::<Vec<_>>(),
                 "recording": self.recording,
@@ -1649,7 +1769,8 @@ impl Render for Settings {
             });
             design::pop_menu(&open.menu, field, &open.scroll, pick, outside, |_, _| None, &t)
         });
-        let heading = match head(SECTIONS[self.section]) {
+        let searching = self.searching();
+        let heading = match head(SECTIONS[self.section]).filter(|_| !searching) {
             // `.pc-sett__head`: the sticker tile, the name, the line on what it does.
             Some(line) => div()
                 .flex()
@@ -1664,8 +1785,15 @@ impl Render for Settings {
                         .child(div().text_size(px(design::ts::HEADING)).font_weight(FontWeight::SEMIBOLD).child(SECTIONS[self.section]))
                         .when(!line.is_empty(), |d| d.child(div().text_size(px(design::ts::BODY_SM)).text_color(t.text_muted).child(line))),
                 ),
-            None => div().h(px(design::ROW)).flex().flex_none().items_center().font_family(design::FONT_DISPLAY).text_size(px(design::ts::DISPLAY)).font_weight(FontWeight::SEMIBOLD).child(SECTIONS[self.section]),
+            None => div().h(px(design::ROW)).flex().flex_none().items_center().font_family(design::FONT_DISPLAY).text_size(px(design::ts::DISPLAY)).font_weight(FontWeight::SEMIBOLD).child(if searching { "Search results" } else { SECTIONS[self.section] }),
         };
+        // `.pc-field` at the top of the sidebar.
+        let search_field = design::field(self.search.focus_handle(cx).is_focused(window), &t)
+            .flex_none()
+            .mb(px(4.))
+            .gap(px(design::sp::S8))
+            .child(design::icon(design::g::SEARCH, design::ic::MD, t.text_muted))
+            .child(text_input("settings-search").state(self.search.downgrade()).placeholder("Search settings…").placeholder_color(t.text_faint).caret_color(t.accent).flex_1().min_w_0().whitespace_nowrap());
         div()
             .size_full()
             .relative()
@@ -1703,6 +1831,8 @@ impl Render for Settings {
                     this.recording = false;
                     this.status = Some((false, "Cancelled".into()));
                     cx.notify();
+                } else if !this.query.is_empty() {
+                    this.set_section(this.section, window, cx);
                 } else {
                     this.commit(cx);
                     window.remove_window();
@@ -1710,11 +1840,10 @@ impl Render for Settings {
             }))
             .child(title_bar(&t, maximized))
             .child(div().flex_1().min_h_0().flex().child(
+                // The name and the search stay put; the sections scroll under them.
                 div()
-                    .id("sections")
                     .w(px(design::SIDEBAR))
                     .flex_none()
-                    .overflow_y_scroll()
                     .p(px(12.))
                     .flex()
                     .flex_col()
@@ -1722,18 +1851,21 @@ impl Render for Settings {
                     .bg(t.surface)
                     .border_r_1()
                     .border_color(t.hairline)
-                    .child(div().h(px(design::ROW)).px(px(8.)).mb(px(4.)).flex().items_center().gap(px(8.)).child(design::icon(design::g::SETTING, design::ic::LG, t.accent)).child(div().font_weight(FontWeight::SEMIBOLD).child("procast")))
-                    .children(SECTIONS.iter().enumerate().map(|(i, name)| {
+                    .child(div().h(px(design::ROW)).flex_none().px(px(8.)).mb(px(4.)).flex().items_center().gap(px(8.)).child(design::icon(design::g::SETTING, design::ic::LG, t.accent)).child(div().font_weight(FontWeight::SEMIBOLD).child("procast")))
+                    .child(search_field)
+                    .child(div().id("sections").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(4.)).children(SECTIONS.iter().enumerate().map(|(i, name)| {
                         let me = me.clone();
-                        let on = i == self.section;
+                        // While searching, the results are no one section.
+                        let on = i == self.section && !searching;
                         design::selectable(design::CONTROL, on, &t)
                             .id(("section", i))
+                            .flex_none()
                             .gap(px(8.))
                             .text_color(if on { t.text } else { t.text_muted })
                             .on_click(move |_, window, cx| drop(me.update(cx, |this, cx| this.set_section(i, window, cx))))
                             .child(design::icon(SECTION_ICONS[i], design::ic::MD, if on { t.text } else { t.text_muted }))
                             .child(*name)
-                    })),
+                    }))),
             )
             .child(
                 div()
@@ -1752,9 +1884,11 @@ impl Render for Settings {
                             .flex_col()
                             .gap(px(24.))
                             .child(heading)
-                            .children((SECTIONS[self.section] == "Theme").then(|| preview(&t)))
+                            .children((SECTIONS[self.section] == "Theme" && !searching).then(|| preview(&t)))
                             .children(self.cards(&rows, &t, &me))
-                            .children(rows.is_empty().then(|| div().text_color(t.text_muted).child("Nothing to configure here yet."))),
+                            .children(rows.is_empty().then(|| {
+                                if searching { design::empty_state(design::g::SEARCH, "No settings match", "Try another word, e.g. hotkey or theme", &t) } else { div().text_color(t.text_muted).child("Nothing to configure here yet.") }
+                            })),
                     )
                     .child(
                         // Key hints, or the last save's outcome.
@@ -1771,7 +1905,7 @@ impl Render for Settings {
                             .text_color(t.text_muted)
                             .map(|d| match &self.status {
                                 Some((error, m)) => d.gap(px(8.)).child(design::status_dot(if *error { t.danger } else { t.success })).child(div().min_w_0().truncate().text_color(t.text).child(m.clone())),
-                                None if SECTIONS[self.section] == "Shortcuts" => d.child(design::shortcut("Record hotkey", &["↵"], &t)).child(design::vdivider(&t)).child(design::shortcut("Turn on or off", &["Ctrl", "D"], &t)),
+                                None if SECTIONS[self.section] == "Shortcuts" && !searching => d.child(design::shortcut("Record hotkey", &["↵"], &t)).child(design::vdivider(&t)).child(design::shortcut("Turn on or off", &["Ctrl", "D"], &t)),
                                 None => d
                                     .child(design::shortcut("Rows", &["↑", "↓"], &t))
                                     .child(design::vdivider(&t))
@@ -1779,7 +1913,7 @@ impl Render for Settings {
                                     .child(design::vdivider(&t))
                                     .child(design::shortcut("Change", &["↵"], &t))
                                     .child(div().flex_1())
-                                    .child(design::shortcut("Close", &["Esc"], &t)),
+                                    .child(design::shortcut(if searching { "Clear search" } else { "Close" }, &["Esc"], &t)),
                             }),
                     ),
             ))
@@ -1898,13 +2032,14 @@ mod tests {
         assert!(stacked(&Kind::Category));
     }
 
-    const FEATURES: [&str; 7] = ["Translator", "Screenshots", "Focus", "Calendar", "Notes", "Games", "Typing Practice"];
+    const FEATURES: [&str; 8] = ["Translator", "Screenshots", "Focus", "Screen Time", "Calendar", "Notes", "Games", "Typing Practice"];
 
     #[test]
     fn feature_sections_follow_extensions_in_order() {
         let at = SECTIONS.iter().position(|s| *s == "Extensions").unwrap();
-        assert_eq!(SECTIONS[at + 1..at + 8], FEATURES);
+        assert_eq!(SECTIONS[at + 1..at + 9], FEATURES);
         assert_eq!(SECTIONS.last(), Some(&"Advanced"));
+        assert_eq!(SECTION_ICONS[at + 4], g::MONITOR, "Screen Time takes its command's icon");
     }
 
     #[test]
@@ -1944,7 +2079,7 @@ mod tests {
     }
 
     #[test]
-    fn the_translator_page_lists_its_seven_settings() {
+    fn the_translator_page_lists_its_seven_settings_then_the_dictionary() {
         let s = SECTIONS.iter().position(|x| *x == "Translator").unwrap();
         let shown: Vec<(String, &str)> = rows(s, &[], "").into_iter().map(|r| (r.label, r.icon)).collect();
         let want = [
@@ -1955,6 +2090,7 @@ mod tests {
             ("Default action", g::CLIPBOARD_PASTE),
             ("Cross-language results first", g::ARROW_UP_DOWN),
             ("HTTP proxy", g::NETWORK),
+            ("Define words", g::BOOK_OPEN),
         ];
         assert_eq!(shown, want.map(|(l, i)| (l.to_string(), i)));
         let action = rows(s, &[], "").into_iter().find(|r| r.label == "Default action").unwrap();
@@ -2152,5 +2288,75 @@ mod tests {
         assert_eq!(choice_at(opts, "200", path), Some(3));
         assert_eq!(row("target_wpm").kind, Kind::Number, "a keybr 60.4 stays as typed");
         assert_eq!(config::shown_value("[typing]\ntarget_wpm = 60.4\n", &row("target_wpm").path), "60.4");
+    }
+
+    #[test]
+    fn search_finds_rows_across_sections() {
+        let win = search("windows key", &[], "", &[]);
+        assert_eq!((win[0].path.join("."), win[0].group.as_str()), ("keyboard.win_key".into(), "General › Hotkeys"));
+        assert!(search("KEY Windows", &[], "", &[]).iter().any(|r| r.path == ["keyboard", "win_key"]), "any case, any order");
+        let hotkeys = search("hotkey", &[], "", &[]);
+        let sections: Vec<&str> = hotkeys.iter().filter(|r| r.kind == Kind::Hotkey).map(|r| r.group.split(" › ").next().unwrap()).collect();
+        assert_eq!(sections, ["General", "Clipboard", "Emoji", "Files"]);
+        assert!(search("zzzz", &[], "", &[]).is_empty());
+        assert_eq!(search("weekly summary", &[], "", &[])[0].group, "Screen Time", "a group named like its section is not repeated");
+        // Shortcuts commands come last, by name or alias.
+        let mut it = Item::new("Clipboard History", "Clipboard", Icon::Vector(g::PASTE), crate::search::Act::App(String::new()));
+        (it.key, it.alias) = (Some("cmd:ClipboardHistory".into()), "cbh".into());
+        let items = [it];
+        let by_alias = search("cbh", &[], "", &items);
+        assert_eq!(by_alias.iter().map(|r| (&r.kind, r.group.as_str())).collect::<Vec<_>>(), [(&Kind::Command(0), "Shortcuts")]);
+        assert_eq!(search("clipboard history", &[], "", &items).last().map(|r| &r.kind), Some(&Kind::Command(0)));
+    }
+
+    #[test]
+    fn search_skips_filter_rows() {
+        let filter = Row { label: "Find".into(), help: "Type part of a name or alias.".into(), path: vec!["shortcuts-filter".into()], kind: Kind::Filter, group: String::new(), icon: "" };
+        assert!(!found("find", "Shortcuts", &filter));
+        assert!(found("find", "Shortcuts", &Row { kind: Kind::Text, ..filter }), "the same words find any other row");
+    }
+
+    #[test]
+    fn a_table_edited_from_search_goes_to_a_page_that_holds_it() {
+        // `show_section` ignores a name it doesn't know, which would quietly skip the guard.
+        let page = |name: &str| rows(SECTIONS.iter().position(|s| *s == name).expect(name), &[], "[[snippet]]\nname = \"a\"\ntext = \"b\"\n\n[[calendar_feed]]\nurl = \"https://x/a.ics\"\n");
+        for list in ["snippet", "quicklink"] {
+            assert!(page(table_page(list)).iter().any(|r| r.kind == Kind::TableAdd(list)), "{list}");
+        }
+        // `delete_feed` selects calendar i as row i.
+        assert_eq!(page("Calendar")[0].kind, Kind::Feed(Some(0)));
+    }
+
+    #[test]
+    fn screen_time_dictionary_and_script_folders_have_rows() {
+        let kind = |section: &str, path: &str| rows(SECTIONS.iter().position(|s| *s == section).unwrap(), &[], "").into_iter().find(|r| r.path.join(".") == path).map(|r| r.kind);
+        assert_eq!(kind("Screen Time", "screen_time.enabled"), Some(Kind::Bool));
+        assert_eq!(kind("Screen Time", "screen_time.productive"), Some(Kind::List));
+        assert_eq!(kind("Screen Time", "screen_time.distracting"), Some(Kind::List));
+        assert_eq!(kind("Screen Time", "screen_time.weekly_summary"), Some(Kind::Bool));
+        assert_eq!(kind("Translator", "dictionary.enabled"), Some(Kind::Bool));
+        assert_eq!(kind("Extensions", "scripts.dirs"), Some(Kind::List));
+    }
+
+    #[test]
+    fn every_row_path_is_a_config_field() {
+        // serde ignores a key it doesn't know, so a mistyped path would leave the parsed config as it was.
+        let base = config::parse("").unwrap();
+        let mut checked = 0;
+        for (s, name) in SECTIONS.iter().enumerate() {
+            for r in rows(s, &[], "").into_iter().filter(|r| !r.path.is_empty()) {
+                let values: Vec<toml_edit::Value> = match &r.kind {
+                    Kind::Bool => vec![true.into(), false.into()],
+                    Kind::Choice(opts) => opts.iter().map(|o| o.1.value()).collect(),
+                    Kind::Number | Kind::Columns => vec![4i64.into(), 7i64.into()],
+                    Kind::List | Kind::Csv | Kind::Keys => vec![["zz"].into_iter().collect::<toml_edit::Array>().into()],
+                    _ => vec!["zz".into()],
+                };
+                let read = values.into_iter().any(|v| config::parse(&config::write_value("", &r.path, v).unwrap()).unwrap() != base);
+                assert!(read, "{name} › {}: {} is not a config field", r.label, r.path.join("."));
+                checked += 1;
+            }
+        }
+        assert!(checked > 100, "only {checked} rows checked");
     }
 }
