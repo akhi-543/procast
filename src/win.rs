@@ -26,7 +26,7 @@ use windows::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree},
             Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW},
             SystemInformation::GetLocalTime,
-            Threading::{CreateMutexW, GetCurrentThreadId},
+            Threading::{AttachThreadInput, CreateMutexW, GetCurrentThreadId},
         },
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -37,7 +37,7 @@ use windows::{
                 DefSubclassProc, SIIGBF_ICONONLY, SetWindowSubclass, ShellExecuteW,
             },
             WindowsAndMessaging::{
-                ASFW_ANY, AllowSetForegroundWindow, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect,
+                ASFW_ANY, AllowSetForegroundWindow, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowThreadProcessId,
                 GWL_STYLE, GetWindowLongPtrW, MSG, PostThreadMessageW, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
                 SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WM_APP, WM_HOTKEY, WS_CAPTION,
                 WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_POPUP, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED,
@@ -363,8 +363,29 @@ pub fn foreground() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
+/// Brings `hwnd` to the front with the keyboard, even without the right to take the
+/// foreground (a lone Win press comes through the keyboard hook, not a hotkey): a key of
+/// procast's own earns that right; failing that, sharing input with the window in front does.
 pub fn focus(hwnd: HWND) {
-    unsafe { _ = SetForegroundWindow(hwnd) };
+    let front = || unsafe {
+        _ = SetForegroundWindow(hwnd);
+        GetForegroundWindow() == hwnd
+    };
+    if front() {
+        return;
+    }
+    // The unassigned key, marked as procast's own: the hook and the snippet expander skip it.
+    crate::keys::send(&[(crate::keys::NOTHING, false), (crate::keys::NOTHING, true)]);
+    if front() {
+        return;
+    }
+    unsafe {
+        let (me, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(GetForegroundWindow(), None));
+        if AttachThreadInput(me, them, true).as_bool() {
+            _ = SetForegroundWindow(hwnd);
+            _ = AttachThreadInput(me, them, false);
+        }
+    }
 }
 
 /// The monitor the launcher opens on: its work area (physical pixels) and DPI scale.

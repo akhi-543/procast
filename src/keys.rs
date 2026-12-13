@@ -5,7 +5,7 @@
 //! since every keystroke on the machine passes through it.
 
 use std::{
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -19,8 +19,9 @@ use windows::Win32::{
             SendInput, ToUnicodeEx, VIRTUAL_KEY,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-            SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
+            CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE, PeekMessageW,
+            PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+            WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN,
         },
     },
 };
@@ -39,10 +40,13 @@ const ESC: u16 = 0x1B;
 /// `dwExtraInfo` on every key procast sends, so the hook can tell them from typing.
 pub const OURS: usize = 0x7072_6f63;
 /// Unassigned virtual key: pressed between Win down and up so Windows doesn't open Start.
-const NOTHING: u16 = 0xE8;
+pub(crate) const NOTHING: u16 = 0xE8;
 /// A tap is a press shorter than this; two taps closer than `GAP` open procast.
 const TAP: Duration = Duration::from_millis(250);
 const GAP: Duration = Duration::from_millis(400);
+/// A Win held alone repeats faster than this; a Win press older than this with no repeat lost
+/// its release (Win+L: the release goes to the lock screen, which hooks never see).
+const STALE: Duration = Duration::from_millis(1500);
 
 fn hyper_vk(name: &str) -> Option<u16> {
     Some(match name {
@@ -81,9 +85,13 @@ struct State {
     mods: bool,
     /// A lone Windows key opens procast instead of Start.
     win_key: bool,
-    /// The Windows key is held, and (`win_used`) another key went down since.
+    /// The Windows key is held, and (`win_used`) another key, a click or the wheel went down since.
     win_down: bool,
     win_used: bool,
+    /// The last Win press or auto-repeat.
+    win_at: Option<Instant>,
+    /// A lone Win release was swallowed (`Out::WinOpen`): procast opens when its own comes back.
+    win_open: bool,
 }
 
 /// What the hook should do with one key event.
@@ -94,16 +102,22 @@ enum Out {
     /// spare key first so a lone Win release doesn't open Start.
     Hyper { down: bool, nothing: bool },
     Swallow,
-    /// Pass it on; the double tap just completed.
+    /// Pass it on and open procast: the double tap just completed, or procast's own Win
+    /// release (sent for `WinOpen`) came back.
     Open,
     /// Swallow it and close the sticky toast.
     CloseToast,
-    /// Swallow this lone Windows key release (Start stays shut) and open procast.
+    /// Swallow this lone Windows key release (Start stays shut) and release Win as procast;
+    /// procast opens when that release comes back, so Windows has seen Win go up.
     WinOpen(u16),
 }
 
 impl State {
     fn key(&mut self, vk: u16, down: bool, now: Instant) -> Out {
+        if down {
+            // An open whose release never came back (SendInput blocked) waits no longer.
+            self.win_open = false;
+        }
         if vk == ESC && down && self.sticky && !self.mods && !self.holding {
             self.sticky = false;
             return Out::CloseToast;
@@ -124,11 +138,13 @@ impl State {
         }
         if self.win_key && (vk == LWIN || vk == RWIN) {
             if down {
-                if !self.win_down {
+                if !self.win_down || self.win_at.is_some_and(|t| now - t > STALE) {
                     self.win_down = true;
                     self.win_used = false;
                 }
+                self.win_at = Some(now);
             } else if std::mem::take(&mut self.win_down) && !self.win_used {
+                self.win_open = true;
                 return Out::WinOpen(vk);
             }
             return Out::Pass;
@@ -160,6 +176,26 @@ impl State {
         }
         Out::Pass
     }
+
+    /// One of procast's own keys came back: the Win release sent for `WinOpen` opens procast.
+    fn ours(&mut self, vk: u16, down: bool) -> Out {
+        if !down && (vk == LWIN || vk == RWIN) && std::mem::take(&mut self.win_open) { Out::Open } else { Out::Pass }
+    }
+
+    /// A key another program sent (AutoHotkey, PowerToys, the touch keyboard): Win plus it is a
+    /// shortcut, but it never acts as Hyper, a double tap or the Esc that closes a toast.
+    fn injected(&mut self, vk: u16, down: bool) {
+        if down && vk != LWIN && vk != RWIN {
+            self.win_used = true;
+        }
+    }
+
+    /// A mouse button went down or the wheel turned: Win+click is a shortcut, not a lone Win.
+    fn mouse(&mut self) {
+        if self.win_down {
+            self.win_used = true;
+        }
+    }
 }
 
 struct Shared {
@@ -171,7 +207,7 @@ struct Shared {
 }
 
 static SHARED: Mutex<Shared> =
-    Mutex::new(Shared { state: State { hyper: None, tap: &[], holding: false, used: false, tap_down: None, last_tap: None, sticky: false, mods: false, win_key: false, win_down: false, win_used: false }, expander: None, window: 0, tx: None });
+    Mutex::new(Shared { state: State { hyper: None, tap: &[], holding: false, used: false, tap_down: None, last_tap: None, sticky: false, mods: false, win_key: false, win_down: false, win_used: false, win_at: None, win_open: false }, expander: None, window: 0, tx: None });
 static THREAD: Mutex<u32> = Mutex::new(0);
 
 /// Applies the settings: starts the hook when any feature is on, stops it otherwise.
@@ -180,14 +216,16 @@ pub fn configure(kb: &crate::config::Keyboard, expander: Option<Expander>, tx: U
     if crate::win::dev() {
         return;
     }
-    let wanted = {
+    let (wanted, rehook) = {
         let mut s = SHARED.lock().unwrap();
+        // The mouse hook comes and goes with `win_key`.
+        let rehook = s.state.win_key != kb.win_key;
         s.state = State { hyper: hyper_vk(&kb.hyper), tap: tap_vks(&kb.double_tap), win_key: kb.win_key, sticky: s.state.sticky, ..Default::default() };
         s.expander = expander.filter(|x| !x.is_idle());
         s.tx = Some(tx);
-        wanted(&s)
+        (wanted(&s), rehook)
     };
-    run(wanted);
+    run(wanted, rehook);
 }
 
 /// A sticky toast showed (true) or closed: while one shows, the hook runs to catch Esc, since
@@ -201,15 +239,15 @@ pub fn sticky(on: bool) {
         s.state.sticky = on;
         wanted(&s)
     };
-    run(wanted);
+    run(wanted, false);
 }
 
 fn wanted(s: &Shared) -> bool {
     s.state.hyper.is_some() || !s.state.tap.is_empty() || s.state.win_key || s.expander.is_some() || s.state.sticky
 }
 
-/// Starts or stops the hook's thread.
-fn run(wanted: bool) {
+/// Starts or stops the hook's thread; `rehook` has a running one hook again.
+fn run(wanted: bool, rehook: bool) {
     let mut thread = THREAD.lock().unwrap();
     if wanted && *thread == 0 {
         let (tid_tx, tid_rx) = std::sync::mpsc::channel();
@@ -218,65 +256,108 @@ fn run(wanted: bool) {
             // always lands (no hook left behind with THREAD at 0). On failure, the id is 0.
             let mut msg = MSG::default();
             _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-            let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) else { return };
+            let mut hooks = hook_up();
+            if hooks.is_empty() {
+                return;
+            }
             let _ = tid_tx.send(GetCurrentThreadId());
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
-            let _ = UnhookWindowsHookEx(hook);
+            // Windows quietly removes a hook whose callback once took too long.
+            // ponytail: periodic re-install, a dead hook can last up to 5 minutes.
+            SetTimer(None, 0, 5 * 60 * 1000, None);
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if matches!(msg.message, WM_TIMER | WM_APP) {
+                    unhook(&mut hooks);
+                    hooks = hook_up();
+                }
+            }
+            unhook(&mut hooks);
         });
         *thread = tid_rx.recv().unwrap_or(0);
     } else if !wanted && *thread != 0 {
         unsafe { _ = PostThreadMessageW(*thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
         *thread = 0;
+    } else if rehook && *thread != 0 {
+        unsafe { _ = PostThreadMessageW(*thread, WM_APP, WPARAM(0), LPARAM(0)) };
     }
+}
+
+/// Installs the keyboard hook, and while `win_key` is on the mouse one; none if the keyboard
+/// hook fails.
+fn hook_up() -> Vec<HHOOK> {
+    let Ok(keys) = (unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) }) else { return vec![] };
+    let mut hooks = vec![keys];
+    if SHARED.lock().unwrap_or_else(PoisonError::into_inner).state.win_key {
+        hooks.extend(unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), None, 0) });
+    }
+    hooks
+}
+
+fn unhook(hooks: &mut Vec<HHOOK>) {
+    for h in hooks.drain(..) {
+        unsafe { _ = UnhookWindowsHookEx(h) };
+    }
+}
+
+/// Only clicks and the wheel take the lock; moves pass straight on.
+unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && matches!(wparam.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
+        SHARED.lock().unwrap_or_else(PoisonError::into_inner).state.mouse();
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
 unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        // Our own SendInput comes back through here; let it be. Keys other programs send
-        // (the touch keyboard, remote tools) still type snippet keywords, but never act as Hyper.
+        // Our own SendInput comes back through here; only the Win release sent for `WinOpen`
+        // matters. Keys other programs send (the touch keyboard, remote tools) still type snippet
+        // keywords and make Win+key a shortcut, but never act as Hyper.
         let injected = k.flags.0 & LLKHF_INJECTED.0 != 0;
-        if !(injected && k.dwExtraInfo == OURS) {
-            let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-            let (out, tx, hit) = {
-                let mut s = SHARED.lock().unwrap();
-                if k.vkCode as u16 == ESC {
-                    let held = |vk: u16| unsafe { GetAsyncKeyState(vk as i32) } < 0;
-                    s.state.mods = [0x10, 0x11, 0x12, LWIN, 0x5C].into_iter().any(held);
-                }
-                let out = if injected { Out::Pass } else { s.state.key(k.vkCode as u16, down, Instant::now()) };
-                let hit = if down && out == Out::Pass { typed(&mut s, k) } else { None };
-                (out, s.tx.clone(), hit)
-            };
-            if let (Some(hit), Some(tx)) = (hit, &tx) {
-                let _ = tx.unbounded_send(Msg::Expand(hit));
+        let ours = injected && k.dwExtraInfo == OURS;
+        let (vk, down) = (k.vkCode as u16, matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN));
+        let (out, tx, hit) = {
+            let mut s = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+            if vk == ESC && !ours {
+                let held = |vk: u16| unsafe { GetAsyncKeyState(vk as i32) } < 0;
+                s.state.mods = [0x10, 0x11, 0x12, LWIN, 0x5C].into_iter().any(held);
             }
-            match out {
-                Out::Pass => {}
-                Out::Open => {
-                    if let Some(tx) = tx {
-                        let _ = tx.unbounded_send(Msg::Hotkey(0));
-                    }
+            let out = if ours {
+                s.state.ours(vk, down)
+            } else if injected {
+                s.state.injected(vk, down);
+                Out::Pass
+            } else {
+                s.state.key(vk, down, Instant::now())
+            };
+            let hit = if down && !ours && out == Out::Pass { typed(&mut s, k) } else { None };
+            (out, s.tx.clone(), hit)
+        };
+        if let (Some(hit), Some(tx)) = (hit, &tx) {
+            let _ = tx.unbounded_send(Msg::Expand(hit));
+        }
+        match out {
+            Out::Pass => {}
+            Out::Open => {
+                if let Some(tx) = tx {
+                    let _ = tx.unbounded_send(Msg::Hotkey(0));
                 }
-                Out::Swallow => return LRESULT(1),
-                Out::CloseToast => {
-                    if let Some(tx) = tx {
-                        let _ = tx.unbounded_send(Msg::ToastClose);
-                    }
-                    return LRESULT(1);
+            }
+            Out::Swallow => return LRESULT(1),
+            Out::CloseToast => {
+                if let Some(tx) = tx {
+                    let _ = tx.unbounded_send(Msg::ToastClose);
                 }
-                Out::Hyper { down, nothing } => {
-                    send_hyper(down, nothing);
-                    return LRESULT(1);
-                }
-                Out::WinOpen(vk) => {
-                    // Tap the spare key, then release Win ourselves: Start only opens on a bare Win.
-                    send(&[(NOTHING, false), (NOTHING, true), (vk, true)]);
-                    if let Some(tx) = tx {
-                        let _ = tx.unbounded_send(Msg::Hotkey(0));
-                    }
-                    return LRESULT(1);
-                }
+                return LRESULT(1);
+            }
+            Out::Hyper { down, nothing } => {
+                send_hyper(down, nothing);
+                return LRESULT(1);
+            }
+            Out::WinOpen(vk) => {
+                // Tap the spare key, then release Win ourselves: Start only opens on a bare Win.
+                // procast opens when that release comes back (`State::ours`).
+                send(&[(NOTHING, false), (NOTHING, true), (vk, true)]);
+                return LRESULT(1);
             }
         }
     }
@@ -344,7 +425,7 @@ fn send_hyper(down: bool, nothing: bool) {
 }
 
 /// Sends (virtual key, released) events, marked as procast's own.
-fn send(keys: &[(u16, bool)]) {
+pub(crate) fn send(keys: &[(u16, bool)]) {
     let key = |&(vk, up): &(u16, bool)| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, dwExtraInfo: OURS, ..Default::default() } },
@@ -406,6 +487,75 @@ mod tests {
         let mut off = State::default();
         off.key(LWIN, true, now);
         assert_eq!(off.key(LWIN, false, now), Out::Pass, "off: Start as usual");
+    }
+
+    #[test]
+    fn a_lone_windows_key_opens_once_procasts_release_is_back() {
+        let now = Instant::now();
+        let mut s = State { win_key: true, ..Default::default() };
+        s.key(LWIN, true, now);
+        assert_eq!(s.key(LWIN, false, now), Out::WinOpen(LWIN));
+        assert!(s.win_open, "the open waits");
+        assert_eq!(s.ours(NOTHING, false), Out::Pass, "the spare key opens nothing");
+        assert_eq!(s.ours(NOTHING, true), Out::Pass);
+        assert_eq!(s.ours(LWIN, false), Out::Open, "procast's own Win release opens");
+        assert_eq!(s.ours(LWIN, false), Out::Pass, "only once (Hyper releases Win too)");
+        // A release that never came back is forgotten at the next key press.
+        s.key(RWIN, true, now);
+        s.key(RWIN, false, now);
+        s.key(b'A' as u16, true, now);
+        assert_eq!(s.ours(RWIN, false), Out::Pass);
+    }
+
+    #[test]
+    fn a_win_release_lost_to_the_lock_screen_goes_stale() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut s = State { win_key: true, ..Default::default() };
+        s.key(LWIN, true, ms(0));
+        s.key(b'L' as u16, true, ms(50)); // Win+L locks; the Win release never comes
+        s.key(LWIN, true, ms(2050));
+        assert_eq!(s.key(LWIN, false, ms(2100)), Out::WinOpen(LWIN), "the first lone Win after unlock opens");
+
+        // Win held alone auto-repeats: still one lone press.
+        for n in (3000..=6000).step_by(500) {
+            s.key(LWIN, true, ms(n));
+        }
+        assert_eq!(s.key(LWIN, false, ms(6100)), Out::WinOpen(LWIN));
+        // Win+E held: Win stops repeating, and a late release is still a shortcut.
+        s.key(LWIN, true, ms(7000));
+        s.key(b'E' as u16, true, ms(7050));
+        assert_eq!(s.key(LWIN, false, ms(10000)), Out::Pass);
+    }
+
+    #[test]
+    fn win_and_a_click_is_not_a_lone_win() {
+        let now = Instant::now();
+        let mut s = State { win_key: true, ..Default::default() };
+        s.key(LWIN, true, now);
+        s.mouse();
+        assert_eq!(s.key(LWIN, false, now), Out::Pass, "Win+click on the taskbar");
+        s.mouse();
+        s.key(LWIN, true, now);
+        assert_eq!(s.key(LWIN, false, now), Out::WinOpen(LWIN), "a click before Win doesn't count");
+    }
+
+    #[test]
+    fn win_and_a_key_another_program_sends_is_not_a_lone_win() {
+        let now = Instant::now();
+        let mut s = State { win_key: true, ..Default::default() };
+        s.key(LWIN, true, now);
+        s.injected(b'E' as u16, true);
+        assert_eq!(s.key(LWIN, false, now), Out::Pass, "Win plus a remapped key is a shortcut");
+        s.key(LWIN, true, now);
+        s.injected(LWIN, true);
+        s.injected(b'E' as u16, false);
+        assert_eq!(s.key(LWIN, false, now), Out::WinOpen(LWIN), "an injected Win or key-up is not another key");
+        // Never Hyper or the toast's Esc.
+        let mut h = State { hyper: hyper_vk("capslock"), sticky: true, ..Default::default() };
+        h.injected(0x14, true);
+        h.injected(ESC, true);
+        assert!(!h.holding && h.sticky);
     }
 
     #[test]
