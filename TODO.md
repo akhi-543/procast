@@ -2,7 +2,8 @@
 
 Source: the Raycast **2.12.0** settings window (labels and options read from its installed settings pages,
 `frontend/*-settings-view-*.js`), compared with procast's code on `design-system` (2026-11-13); ticks updated for the clipboard, snippets and emoji work (2026-11-14),
-and against `main` for file search, window management, built-in tools and Raycast 2.12.1 (2026-11-18).
+and against `main` for file search, window management, built-in tools and Raycast 2.12.1 (2026-11-18);
+ticks updated against `main` 0.2.1, and items added from Raycast's 2.13–2.16 changelogs (2026-12-14).
 Extensions (runtime, store, updates, OAuth, `AI.ask`, dev mode, per-extension settings) are left out on purpose.
 IDs in brackets point at [docs/roadmap.md](docs/roadmap.md) where the item already has a row; **new** means it appeared since the 2.10.1 audit.
 
@@ -78,12 +79,12 @@ Size: **S** under a day · **M** a few days · **L** a week or more.
 - [x] Windows Run: default shell (cmd / PowerShell / pwsh), run in terminal [L4] — S
 
 ## Script commands
-- [ ] Several script folders, managed in Settings (add, remove, reveal) [N5] — S
+- [ ] Several script folders, managed in Settings (add, remove, reveal) [N5] — S (add and remove in Settings → Extensions; reveal left)
 - [ ] Per-script enable / disable / delete, background refresh interval, inline output [N5] — S
 
 ## Settings window and app
-- [ ] Search box in Settings [P1] — S
-- [ ] Export / import settings; scheduled backup (daily / weekly / monthly) to a folder, keep latest / last 5 / last 10 [P2] — S
+- [x] Search box in Settings [P1] — S
+- [ ] Export / import settings; scheduled backup (daily / weekly / monthly) to a folder, keep latest / last 5 / last 10 [P2] — S (Raycast 2.13 backs up weekly on its own)
 - [ ] System proxy and extra CA certificate for network calls [P3] — S (translator has its own proxy)
 - [ ] Sync between PCs through a folder (OneDrive / Git), procast's answer to Cloud Sync [P4] — M
 - [ ] About page: version, diagnostics ("all checks passed"), updates [P6] — S
@@ -103,8 +104,16 @@ Size: **S** under a day · **M** a few days · **L** a week or more.
 - [ ] **new** Browser companion: search open tabs, history, bookmarks; paired-browser list and diagnostics [M3] — L (open tabs and prefer-existing-tab done; history, bookmarks, diagnostics left)
 - [x] Auto HDR while a game is in front [O8] — S
 
+## New in Raycast 2.13–2.16
+- [ ] **2.16** Widgets above root search (next meeting, weather, now playing, timers), up to four, arranged in Manage Widgets — M
+- [ ] **2.13–2.16** Calculator: colour conversion and contrast, stock prices, crypto — S each
+- [ ] **2.13** MCP server: Claude, Codex or Cursor can search clipboard history, add snippets and quicklinks, read tabs, start Focus — M
+- [ ] **2.14** AI that works in browser tabs (open pages, fill forms, read tabs, history, bookmarks) — L, needs M3
+
 ## Beyond Raycast
 - [x] YouTube Music: search, library cover grid, Now Playing, quick actions, tray player (Raycast's extension is macOS-only)
+- [x] Screen Time: apps and sites by day, week and month, dashboard in the launcher
+- [x] Typing Practice and Typing Profile (keybr's adaptive lessons)
 
 ## AI (beyond the Quick AI / Ask AI that exist)
 - [ ] AI commands: saved prompts over selection or clipboard; create, duplicate, disable, export [U2] — M
