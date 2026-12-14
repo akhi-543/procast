@@ -223,8 +223,13 @@ impl History {
 
     /// An image entry's PNG, decrypted.
     pub fn png(&self, id: &str) -> Option<Vec<u8>> {
-        unprotect(&fs::read(self.image_path(id)).ok()?)
+        png_at(&self.image_path(id))
     }
+}
+
+/// The PNG in an image entry's file (`History::image_path`), decrypted: for a worker thread.
+pub fn png_at(path: &std::path::Path) -> Option<Vec<u8>> {
+    unprotect(&fs::read(path).ok()?)
 }
 
 /// A PNG as a GPUI image (BGRA), fitted inside `max` × `max`.
