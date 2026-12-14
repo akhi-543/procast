@@ -283,13 +283,12 @@ cargo test -- --ignored displays_are_found radios_and_drives_are_found scan_list
 On 2026-12-14, `main` (0.2.1) built and passed clippy with no warnings; 559 unit tests, 22 browser companion tests
 and 11 machine and live checks passed. A local end-to-end script that drives the real launcher (hotkeys, calculator,
 window management, clipboard, emoji, snippets, file search, script commands, extensions, store, Settings, theme)
-passed 19 of 26 checks: the first clipboard-history open was too slow (below), and 6 checks needed extensions or
-menu-bar tray icons this PC doesn't have turned on.
+passed 19 of 26 checks: the first clipboard-history open took about 10 s (fixed since: thumbnails now load in the
+background, and it opens in under 0.1 s), and 6 checks needed extensions or menu-bar tray icons this PC doesn't have
+turned on.
 
-Known issues:
-- The first time clipboard history opens after procast starts, it makes a thumbnail of every image clip on the UI
-  thread: with 137 image clips (184 MB) that took 8–13 s. Later opens take about 60 ms.
-- Light theme warning text on glass over the darkest backdrop reaches 4.39:1 contrast, short of 4.5:1 (an ignored test).
+Known issue: Light theme warning text on glass over the darkest backdrop reaches 4.39:1 contrast, short of 4.5:1
+(an ignored test).
 
 ## Project layout
 
