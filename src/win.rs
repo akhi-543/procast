@@ -68,6 +68,8 @@ pub enum Msg {
     FilePreview(String, Option<Arc<gpui::RenderImage>>),
     /// The selection moved on before that preview started: forget it so it can be asked for again.
     FilePreviewDropped(String),
+    /// A clipboard history row's thumbnail (by image id) is ready.
+    ClipThumb(String, Option<Arc<gpui::RenderImage>>),
     /// Settings → Files → Rebuild: start the file index over.
     RebuildIndex,
     /// Settings → Calendar → Add Calendar…: open the launcher's Add Calendar form.

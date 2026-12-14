@@ -1785,9 +1785,9 @@ impl Launcher {
                 rows
             }
             Mode::Clipboard => {
-                let (history, cache, tick) = (&self.history, &mut self.clip_images, &mut self.file_tick);
-                let mut thumb = |id: &str| used(cache, tick, format!("t:{id}"), || history.png(id).and_then(|p| clipboard::render_image(&p, 64)));
-                let rows = search::clipboard(&query, &history.entries, 200, &mut self.matcher, &mut thumb);
+                let (cache, tick, mut missing) = (&mut self.clip_images, &mut self.file_tick, vec![]);
+                let rows = search::clipboard(&query, &self.history.entries, 200, &mut self.matcher, &mut |id| clip_thumb(cache, tick, id, &mut missing));
+                self.decode_clip_thumbs(missing, cx);
                 // After the rows took theirs, so the ones on screen are the newest used.
                 release(evict(&mut self.clip_images, FILE_IMAGES_MAX, FILE_IMAGES_KEEP), cx);
                 rows
@@ -2873,6 +2873,27 @@ impl Launcher {
             clipboard::Kind::Image { id, .. } => self.history.png(id).is_some_and(|png| clipboard::set(self.hwnd, clipboard::Put::Image(&png), false)),
             clipboard::Kind::Files(f) => clipboard::set(self.hwnd, clipboard::Put::Files(f), false),
         }
+    }
+
+    /// Decodes clipboard row thumbnails (image ids, top row first) on the background executor,
+    /// one after another: each is a full picture to read, decrypt and scale, far too slow for
+    /// the UI thread when a hundred arrive at once. Each comes back as Msg::ClipThumb.
+    fn decode_clip_thumbs(&self, ids: Vec<String>, cx: &App) {
+        if ids.is_empty() {
+            return;
+        }
+        let jobs: Vec<(PathBuf, String)> = ids.into_iter().map(|id| (self.history.image_path(&id), id)).collect();
+        let tx = self.tx.clone();
+        cx.background_executor()
+            .spawn(async move {
+                for (path, id) in jobs {
+                    let img = clipboard::png_at(&path).and_then(|p| clipboard::render_image(&p, 64));
+                    if tx.unbounded_send(Msg::ClipThumb(id, img)).is_err() {
+                        return;
+                    }
+                }
+            })
+            .detach();
     }
 
     /// A clipboard image fitted for the detail pane, cached.
@@ -5388,6 +5409,19 @@ impl Launcher {
                     cx.notify();
                 }
             }
+            Msg::ClipThumb(id, img) => match self.clip_images.get_mut(&format!("t:{id}")) {
+                // Evicted meanwhile: not kept; a refresh that wants it asks again.
+                None => release(img.into_iter().collect(), cx),
+                Some(entry) => {
+                    // A second decode of the same id (evicted and asked for again meanwhile): free the first.
+                    release(std::mem::replace(&mut entry.0, img.clone()).into_iter().collect(), cx);
+                    if let Some(img) = img
+                        && show_clip_thumb(&mut self.items, &id, &img)
+                    {
+                        cx.notify();
+                    }
+                }
+            },
             Msg::FilePreviewDropped(key) => {
                 release(self.file_images.remove(&key).and_then(|e| e.0).into_iter().collect(), cx);
                 // Re-selected meanwhile? The next render asks again.
@@ -6283,6 +6317,27 @@ fn evict<V>(cache: &mut HashMap<String, (Option<V>, u64)>, max: usize, keep: usi
     old.sort_unstable();
     old.truncate(cache.len() - keep);
     old.into_iter().filter_map(|(_, k)| cache.remove(&k)?.0).collect()
+}
+
+/// A clipboard row's thumbnail (`t:` + image id) from `cache`, marked as just used. One never
+/// asked for is noted in `missing` for `decode_clip_thumbs`; till it arrives, and when it can't
+/// be read, the row shows the picture glyph.
+fn clip_thumb<V: Clone>(cache: &mut HashMap<String, (Option<V>, u64)>, tick: &mut u64, id: &str, missing: &mut Vec<String>) -> Option<V> {
+    used(cache, tick, format!("t:{id}"), || {
+        missing.push(id.to_string());
+        None
+    })
+}
+
+/// Puts a clipboard image's arrived thumbnail on its rows in place of the glyph; whether one took it.
+fn show_clip_thumb(items: &mut [Item], id: &str, img: &Arc<RenderImage>) -> bool {
+    let key = format!("img:{id}");
+    let mut shown = false;
+    for it in items.iter_mut().filter(|it| matches!(&it.act, Act::Clip(k) if *k == key)) {
+        it.icon = Icon::Image(img.clone());
+        shown = true;
+    }
+    shown
 }
 
 /// `cache[key]`, made by `make` the first time, marked as just used for `evict`.
@@ -7775,6 +7830,24 @@ mod tests {
         gone.sort_unstable();
         assert_eq!(gone, (1..=8).collect::<Vec<_>>(), "the ones not used lately come back to be freed");
         assert!(cache.contains_key("t:0"), "used last, kept");
+    }
+
+    #[test]
+    fn clipboard_thumbnails_are_asked_for_once_and_shown_when_they_arrive() {
+        let (mut cache, mut tick, mut missing) = (HashMap::new(), 0, vec![]);
+        assert_eq!(clip_thumb::<u32>(&mut cache, &mut tick, "a", &mut missing), None, "a placeholder at first");
+        assert_eq!(clip_thumb(&mut cache, &mut tick, "a", &mut missing), None, "still on its way");
+        assert_eq!(missing, ["a"], "decoded once, not on every refresh");
+        cache.get_mut("t:a").unwrap().0 = Some(7);
+        assert_eq!(clip_thumb(&mut cache, &mut tick, "a", &mut missing), Some(7), "arrived");
+
+        let row = |key: &str| Item::new("x", "", Icon::Vector(g::PICTURE), Act::Clip(key.into()));
+        let mut items = vec![row("img:a"), row("img:ab"), row("text:a")];
+        let img = Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))]));
+        assert!(show_clip_thumb(&mut items, "a", &img));
+        let pictures: Vec<bool> = items.iter().map(|it| matches!(it.icon, Icon::Image(_))).collect();
+        assert_eq!(pictures, [true, false, false], "only its own row");
+        assert!(!show_clip_thumb(&mut items, "gone", &img), "deleted meanwhile: nothing to redraw");
     }
 
     #[test]
