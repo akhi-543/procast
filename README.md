@@ -280,7 +280,7 @@ cd browser; node --test; cd ..             # browser companion
 cargo test -- --ignored displays_are_found radios_and_drives_are_found scan_lists_installed_apps   # read this machine, change nothing
 ```
 
-On 2026-12-14, `main` (0.2.1) built and passed clippy with no warnings; 559 unit tests, 22 browser companion tests
+On 2026-12-14, `main` (0.2.1) built and passed clippy with no warnings; 560 unit tests, 22 browser companion tests
 and 11 machine and live checks passed. A local end-to-end script that drives the real launcher (hotkeys, calculator,
 window management, clipboard, emoji, snippets, file search, script commands, extensions, store, Settings, theme)
 passed 19 of 26 checks: the first clipboard-history open took about 10 s (fixed since: thumbnails now load in the
