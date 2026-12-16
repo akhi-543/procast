@@ -35,7 +35,7 @@ RestartApplications=no
 Source: "..\target\release\procast.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 ; The Node extension host (extensions and Quick AI); procast finds it next to the exe.
-Source: "..\exthost\*"; DestDir: "{app}\exthost"; Excludes: "smoke.mjs"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\exthost\*"; DestDir: "{app}\exthost"; Excludes: "smoke.mjs,host.test.mjs"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\procast"; Filename: "{app}\procast.exe"

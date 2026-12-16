@@ -17,19 +17,28 @@ const api = require("./runtime.js");
 process.on("uncaughtException", api.__fail);
 process.on("unhandledRejection", api.__fail);
 
-const mod = require(workerData.entry);
-const command = mod.default ?? mod;
+const load = () => {
+  const mod = require(workerData.entry);
+  return mod.default ?? mod;
+};
 const props = { arguments: workerData.arguments, launchType: workerData.launchType, launchContext: workerData.context };
 
 // Menu-bar commands are components too; procast draws their tree as a tray menu.
 if (workerData.mode === "view" || workerData.mode === "menu-bar") {
-  api.__mount(command, props);
+  api.__mount(load(), props);
 } else {
-  // no-view (and background interval) commands are plain async functions.
+  // no-view (and background interval) commands are plain async functions. The runtime's message
+  // listener keeps this thread alive, so a finished command has to end it, or every interval
+  // run leaks a worker. setImmediate: storage writes queued by the command go first.
+  const finish = (error) =>
+    setImmediate(() => {
+      parentPort.postMessage({ t: "exit", error });
+      process.exit();
+    });
   Promise.resolve()
-    .then(() => command(props))
+    .then(() => load()(props))
     .then(
-      () => parentPort.postMessage({ t: "exit" }),
-      (e) => parentPort.postMessage({ t: "exit", error: String(e?.stack ?? e) }),
+      () => finish(),
+      (e) => finish(String(e?.stack ?? e)),
     );
 }

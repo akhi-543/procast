@@ -3565,6 +3565,16 @@ impl Launcher {
         if !self.ensure_host() {
             return cx.notify();
         }
+        // One worker per menu-bar command: the interval and `launchCommand` both re-run it fresh;
+        // its tray icon stays and gets the new menu.
+        let key = format!("{}/{}", ext.name, cmd.name);
+        if background
+            && cmd.mode == "menu-bar"
+            && let Some(old) = self.bg_runs.iter().find(|(_, k)| **k == key).map(|(r, _)| *r)
+        {
+            self.bg_runs.remove(&old);
+            self.send(json!({"t": "stop", "run": old}));
+        }
         self.next_run += 1;
         let run = self.next_run;
         let view = (cmd.mode == "view" || cmd.mode == "menu-bar") && !background;
@@ -3579,7 +3589,7 @@ impl Launcher {
             self.selected = 0;
             self.refresh(cx);
         } else {
-            self.bg_runs.insert(run, format!("{}/{}", ext.name, cmd.name));
+            self.bg_runs.insert(run, key);
             if !background {
                 self.hide(true, cx);
             }
@@ -3589,15 +3599,15 @@ impl Launcher {
     /// Starts background work that is due: interval no-view commands, and menu-bar
     /// commands (started once, re-run on their interval to refresh the tray menu).
     fn tick(&mut self, cx: &mut Context<Self>) {
-        let running = |this: &Self, key: &str| this.bg_runs.iter().find(|(_, k)| *k == key).map(|(r, _)| *r);
+        let running = |key: &str| self.bg_runs.values().any(|k| k == key);
         let mut due = vec![];
         for (e, (x, _)) in self.exts.iter().enumerate() {
             for (c, cmd) in x.commands.iter().enumerate() {
                 let key = format!("{}/{}", x.name, cmd.name);
                 let elapsed = |i: Duration| self.bg_last.get(&key).is_none_or(|t| t.elapsed() >= i);
                 let wanted = match cmd.mode.as_str() {
-                    "no-view" => self.cfg.extensions.background && cmd.interval.is_some_and(elapsed) && running(self, &key).is_none(),
-                    "menu-bar" => self.cfg.extensions.menu_bar && (running(self, &key).is_none() || cmd.interval.is_some_and(elapsed)),
+                    "no-view" => self.cfg.extensions.background && cmd.interval.is_some_and(elapsed) && !running(&key),
+                    "menu-bar" => self.cfg.extensions.menu_bar && (!running(&key) || cmd.interval.is_some_and(elapsed)),
                     _ => false,
                 };
                 if wanted {
@@ -3606,11 +3616,6 @@ impl Launcher {
             }
         }
         for (e, c, key) in due {
-            // A menu-bar command is re-run fresh; its tray icon stays and gets the new menu.
-            if let Some(old) = running(self, &key) {
-                self.bg_runs.remove(&old);
-                self.send(json!({"t": "stop", "run": old}));
-            }
             self.bg_last.insert(key, Instant::now());
             self.start_ext(e, c, true, json!({}), cx);
         }
