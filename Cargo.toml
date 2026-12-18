@@ -78,3 +78,7 @@ opt-level = 3
 
 [profile.release]
 debug = "line-tables-only"
+
+# build.rs embeds assets/logo/procast.ico as the exe icon (resource id 1: the window class and tray read it).
+[build-dependencies]
+winresource = "0.1"

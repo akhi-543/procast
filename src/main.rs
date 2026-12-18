@@ -7331,19 +7331,9 @@ fn key_bindings() -> Vec<KeyBinding> {
     default_bindings().as_keybindings(Some(DEFAULT_INPUT_CONTEXT)).chain(ours).collect()
 }
 
-/// A plain accent-coloured disc; no third-party artwork.
+/// The procast logo, from the icon resource build.rs embeds (assets/logo/procast.ico).
 fn tray_icon_image() -> TrayImage {
-    const N: usize = 32;
-    let mut rgba = vec![0u8; N * N * 4];
-    for y in 0..N {
-        for x in 0..N {
-            let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
-            if dx * dx + dy * dy <= 15.0 * 15.0 {
-                rgba[(y * N + x) * 4..][..4].copy_from_slice(&[0x5b, 0x8c, 0xff, 0xff]);
-            }
-        }
-    }
-    TrayImage::from_rgba(rgba, N as u32, N as u32).expect("valid icon")
+    TrayImage::from_resource(1, None).expect("procast.ico is embedded by build.rs")
 }
 
 fn tray(tx: UnboundedSender<Msg>) -> Option<TrayIcon> {
