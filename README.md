@@ -34,12 +34,12 @@ A fast native launcher for Windows that also runs Raycast store extensions.</p>
 
 <table>
   <tr>
-    <td width="420"><img alt="Search" src="docs/readme/feature-search.png" width="420"><br><b>Search</b><br>Apps, files and commands from one bar. File search covers every NTFS drive.</td>
+    <td width="420"><img alt="Search" src="docs/readme/feature-search.png" width="420"><br><b>Search</b><br>Apps, files and commands from one bar. File search can cover every NTFS drive.</td>
     <td width="420"><img alt="Clipboard history" src="docs/readme/feature-clipboard.png" width="420"><br><b>Clipboard history</b><br>Text, images and files. Text inside copied images is searchable, and history is encrypted at rest.</td>
   </tr>
   <tr>
     <td width="420"><img alt="Calculator" src="docs/readme/feature-calculator.png" width="420"><br><b>Calculator</b><br>Math, units, dates and currencies. Type <code>10 eur to usd</code> and read the answer.</td>
-    <td width="420"><img alt="Window management" src="docs/readme/feature-windows.png" width="420"><br><b>Window management</b><br>Halves, thirds, quarters and sixths, plus layout presets that arrange several apps at once.</td>
+    <td width="420"><img alt="Window management" src="docs/readme/feature-windows.png" width="420"><br><b>Window management</b><br>Halves, thirds, quarters and sixths, with gaps, cycling and virtual desktops.</td>
   </tr>
   <tr>
     <td width="420"><img alt="Snippets and emoji" src="docs/readme/feature-snippets.png" width="420"><br><b>Snippets and emoji</b><br>Snippets expand as you type in any app. Type <code>:thumbsup:</code> anywhere for 👍, or pick from the emoji grid.</td>
@@ -51,7 +51,7 @@ Also built in: timers, translator, dictionary, notes, focus sessions, Screen Tim
 
 ## Get started
 
-Download `procast-setup-<version>.exe` from [Releases](https://github.com/akhi-543/procast/releases) and run it. It installs for your user, so it needs no admin rights. Then press <kbd>Alt</kbd>+<kbd>Space</kbd>.
+Download `procast-setup-<version>.exe` from [Releases](https://github.com/akhi-543/procast/releases) and run it. It installs for your user, so it needs no admin rights.
 
 - <kbd>Alt</kbd>+<kbd>Space</kbd> opens procast
 - <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> opens clipboard history
