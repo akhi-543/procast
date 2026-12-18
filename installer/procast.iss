@@ -27,6 +27,7 @@ SolidCompression=yes
 WizardStyle=modern
 LicenseFile=..\LICENSE
 UninstallDisplayIcon={app}\procast.exe
+SetupIconFile=..\assets\logo\procast.ico
 ; procast holds its exe while running: let Restart Manager close it on upgrade and uninstall.
 CloseApplications=force
 RestartApplications=no

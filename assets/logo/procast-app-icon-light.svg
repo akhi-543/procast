@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
+<defs>
+<linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#454649"/><stop offset="0.55" stop-color="#17181c"/><stop offset="1" stop-color="#131417"/></linearGradient>
+<clipPath id="t"><path d="M73.2 0H182.8A73.2 73.2 0 0 1 256 73.2V182.8A73.2 73.2 0 0 1 182.8 256H73.2A73.2 73.2 0 0 1 0 182.8V73.2A73.2 73.2 0 0 1 73.2 0Z"/></clipPath>
+</defs>
+<g clip-path="url(#t)">
+<rect width="256" height="256" fill="url(#g)"/>
+<path d="M73.2 0H182.8A73.2 73.2 0 0 1 256 73.2V182.8A73.2 73.2 0 0 1 182.8 256H73.2A73.2 73.2 0 0 1 0 182.8V73.2A73.2 73.2 0 0 1 73.2 0ZM73.2 -18.432H182.8A73.2 73.2 0 0 1 256 54.768V164.368A73.2 73.2 0 0 1 182.8 237.568H73.2A73.2 73.2 0 0 1 0 164.368V54.768A73.2 73.2 0 0 1 73.2 -18.432Z" fill="#000" fill-opacity="0.322" fill-rule="evenodd"/>
+<path d="M73.2 0H182.8A73.2 73.2 0 0 1 256 73.2V182.8A73.2 73.2 0 0 1 182.8 256H73.2A73.2 73.2 0 0 1 0 182.8V73.2A73.2 73.2 0 0 1 73.2 0ZM73.2 6.4H182.8A73.2 73.2 0 0 1 256 79.60000000000001V189.2A73.2 73.2 0 0 1 182.8 262.4H73.2A73.2 73.2 0 0 1 0 189.2V79.60000000000001A73.2 73.2 0 0 1 73.2 6.4Z" fill="#fff" fill-opacity="0.902" fill-rule="evenodd"/>
+</g>
+<g transform="translate(46.08 46.08) scale(6.8267)" color="#ffffff"><path d="M4 15V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3Z" fill="currentColor" fill-opacity="0.4"/><path d="M4 21V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H4" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/><rect x="6.5" y="5.5" width="5" height="7" rx="1.25" fill="currentColor"/></g>
+</svg>

@@ -123,7 +123,7 @@ When a new idea needs in-app blur, a gradient, an image, a tween, a second blur 
 - **Icon tiles** are small panes of tinted glass: the icon in its kind hue on a 14% wash of that hue with a 1 px inner rim at 24%, radius `r-md`. In a selected row the tile keeps its tint and the icon steps up to `text`.
 - App rows show the app's own icon at 24 px inside the 28 px tile, with no wash or rim. Emoji draw bare at 18 px.
 - Each icon is a single-ink outline that strokes in `currentColor`: inline the SVG to colour it with a token. The 60 files are stored under Assets, Icons; previews carry them inline. As an image a file draws black.
-- **There is no logo.** Set the name in plain type: "procast", lowercase, in Space Grotesk at weight 600.
+- **The logo** is the Window p mark: files and rules in [`assets/logo/`](../../../assets/logo/README.md). Set the name beside it in Space Grotesk 600, lowercase: "procast".
 
 ## Do and don't
 
