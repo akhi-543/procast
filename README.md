@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.2.1" src="https://img.shields.io/badge/version-0.2.1-black.svg?style=for-the-badge">
+  <img alt="Version 0.2.2" src="https://img.shields.io/badge/version-0.2.2-black.svg?style=for-the-badge">
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-black.svg?style=for-the-badge&logo=windows11&logoColor=fff">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-black.svg?style=for-the-badge&logo=rust&logoColor=fff">
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-black.svg?style=for-the-badge"></a>
