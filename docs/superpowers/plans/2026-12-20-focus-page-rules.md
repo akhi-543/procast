@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Build clean before any commit: `cargo clippy --all-targets` no warnings, `cargo test` green, `node --test browser/` green.
+- Build clean before any commit: `cargo clippy --all-targets` no warnings, `cargo test` green, `node --test "browser/*.test.mjs"` green.
 - Shared target dir: `find src -name '*.rs' -exec touch {} +` then `CARGO_TARGET_DIR=D:/Pro/akscast/target cargo ...`, one cargo run at a time.
 - Categories, Screen Time (`wellbeing.rs`) and `norm_site` callers stay domain-only.
 - Commit only once the user okays committing.
@@ -151,11 +151,11 @@ assert.equal(blockedHost("https://reddit.com/r/rustlang"), "reddit.com");
 ```
 And in block mode with `["music.youtube.com"]`: `blockedHost("https://music.youtube.com/watch?v=x") === "music.youtube.com"`, `blockedHost("https://www.youtube.com/watch?v=x") === null`.
 
-- [ ] **Step 2: Run** `node --test browser/` — Expected: the new test FAILS (whole youtube.com allowed).
+- [ ] **Step 2: Run** `node --test "browser/*.test.mjs"` — Expected: the new test FAILS (whole youtube.com allowed).
 
 - [ ] **Step 3: Implement** `pageKey` and `covers` with the same rules as Task 1 (`URL`, `searchParams.get("v")`); `blockedHost` uses `covers(s, url)`; snooze stays keyed by `webHost`.
 
-- [ ] **Step 4: Run** `node --test browser/` — Expected: all PASS.
+- [ ] **Step 4: Run** `node --test "browser/*.test.mjs"` — Expected: all PASS.
 
 - [ ] **Step 5: Commit** (once okayed) `feat(browser): Focus matches one page, not only a site`
 
@@ -163,5 +163,5 @@ And in block mode with `["music.youtube.com"]`: `blockedHost("https://music.yout
 
 - [ ] `cargo clippy --all-targets` — no warnings.
 - [ ] `cargo test` — all pass (560 + new).
-- [ ] `node --test browser/` — all pass.
+- [ ] `node --test "browser/*.test.mjs"` — all pass.
 - [ ] Try it: Start Focus Session, Mode Allow, paste a video link, pick "Allow this page", start; in Chrome the video plays, another video and the YouTube home go to the blocked page. The companion must be reloaded first (`chrome://extensions`, the procast companion's reload) to pick up `background.js`.

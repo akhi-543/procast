@@ -313,8 +313,9 @@ pub fn norm_site(s: &str) -> String {
 pub fn norm_page(s: &str) -> String {
     let t = s.trim();
     let t = t.split_once("://").map_or(t, |(_, r)| r);
-    let host = norm_site(t);
-    let after = t[t.find(['/', '?', '#']).unwrap_or(t.len())..].split('#').next().unwrap_or_default();
+    let cut = t.find(['/', '?', '#']).unwrap_or(t.len());
+    let host = norm_site(&t[..cut]);
+    let after = t[cut..].split('#').next().unwrap_or_default();
     let (path, query) = after.split_once('?').unwrap_or((after, ""));
     let path = path.trim_end_matches('/');
     let video = |id: &str| format!("youtube.com/watch?v={id}");
@@ -526,7 +527,8 @@ pub fn category<'a>(cats: &'a [FocusCategory], name: &str) -> Option<&'a FocusCa
     cats.iter().find(|c| c.name.eq_ignore_ascii_case(name.trim()))
 }
 
-/// The Block field's tokens in the order picked, as ids: "cat:<name>", "app:<exe>", "site:<host>".
+/// The Block field's tokens in the order picked, as ids: "cat:<name>", "app:<exe>", "site:<host>" or, for one
+/// page, "site:<host>/<path>".
 /// The form keeps them as its value, one per line.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picks(pub Vec<String>);
@@ -566,7 +568,7 @@ pub fn pick_look(id: &str) -> (&'static str, String) {
 }
 
 /// Typed text in the Block menu (or the Block box) that names a program ("steam.exe") or looks
-/// like a website ("x.com"), as its id: "app:steam.exe", "site:x.com".
+/// like a website ("x.com"), as its id: "app:steam.exe", "site:x.com", or for a link to one page "site:x.com/page".
 pub fn typed_pick(s: &str) -> Option<String> {
     let s = s.trim();
     if s.to_lowercase().ends_with(".exe") {
@@ -845,6 +847,7 @@ mod tests {
         assert_eq!(norm_page("https://GitHub.com/Rust-Lang/rust/?tab=x"), "github.com/rust-lang/rust");
         assert_eq!(norm_page("https://www.reddit.com/"), "reddit.com");
         assert_eq!(norm_page("reddit.com"), "reddit.com");
+        assert_eq!(norm_page("https://www.google.com/url?q=https://youtube.com/watch?v=X"), "google.com/url");
         assert_eq!(norm_page(&norm_page("https://youtu.be/dQw4w9WgXcQ")), "youtube.com/watch?v=dQw4w9WgXcQ", "idempotent");
     }
 

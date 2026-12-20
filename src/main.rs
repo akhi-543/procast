@@ -385,7 +385,7 @@ fn site_lead(entries: &mut Vec<menu::Entry>, verb: &str, typed: &str) {
         let lead = match name.split_once('/') {
             Some((host, _)) => {
                 let site = menu::Entry { label: format!("{verb} all of {host}"), icon: Some(focus::pick_look(&format!("site:{host}")).0), always: true, id: format!("site:{host}"), ..Default::default() };
-                [menu::Entry { label: format!("{verb} this page"), sub: name.into(), icon: Some(glyph), always: true, id, ..Default::default() }, site].into()
+                [menu::Entry { label: format!("{verb} this page"), two_line: Some(name.into()), icon: Some(glyph), always: true, id, ..Default::default() }, site].into()
             }
             None => vec![menu::Entry { label: format!("{verb} {name}"), icon: Some(glyph), always: true, id, ..Default::default() }],
         };
@@ -2647,7 +2647,7 @@ impl Launcher {
     /// Scrolls the selected row into view (section headers take list slots too).
     fn scroll_to_selected(&self) {
         if let Some((_, i)) = &self.panel {
-            return self.panel_scroll.scroll_to_item(*i);
+            self.panel_scroll.scroll_to_item(*i);
         }
         if self.grid() {
             if let Some(at) = grid_rows(&self.items, self.grid_cols()).iter().position(|row| matches!(row, GridRow::Cells(c) if c.contains(&self.selected))) {
@@ -8206,7 +8206,7 @@ mod tests {
             entries.iter().take(2).map(|e| (e.label.as_str(), e.id.as_str(), e.always)).collect::<Vec<_>>(),
             [("Allow this page", "site:youtube.com/watch?v=dQw4w9WgXcQ", true), ("Allow all of youtube.com", "site:youtube.com", true)]
         );
-        assert_eq!((entries[0].sub.as_str(), entries[0].icon), ("youtube.com/watch?v=dQw4w9WgXcQ", Some(g::LINK)));
+        assert_eq!((entries[0].two_line.as_deref(), entries[0].icon), (Some("youtube.com/watch?v=dQw4w9WgXcQ"), Some(g::LINK)));
         site_lead(&mut entries, "Block", "x.com");
         assert_eq!((entries[0].label.as_str(), entries[1].always), ("Block x.com", false), "both page rows go when the text changes");
         site_lead(&mut entries, "Block", "news");

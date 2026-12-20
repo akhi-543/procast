@@ -95,16 +95,18 @@ function blockedHost(url) {
 function redirect(tab, url) {
   const host = blockedHost(url);
   if (!host) return;
-  const page = new URLSearchParams({ site: host, snooze: focusRule.snooze, url });
+  // Block mode names the rule that matched (a page rule says which page); allow mode matched nothing, so the host.
+  const rule = focusRule.mode === "block" && focusRule.sites.find((s) => covers(s, url));
+  const page = new URLSearchParams({ site: rule || host, host, snooze: focusRule.snooze, url });
   chrome.tabs.update(tab, { url: chrome.runtime.getURL("blocked.html") + "?" + page });
 }
 
 // The blocked page's Snooze: its site is let through for a while, and the tab goes back to it.
 chrome.runtime.onMessage.addListener((msg, sender) => {
   const fromPage = typeof sender.url === "string" && sender.url.startsWith(chrome.runtime.getURL("blocked.html"));
-  if (!msg || msg.type !== "snooze" || typeof msg.site !== "string" || !msg.site || !fromPage || !sender.tab || !(focusRule.snooze > 0)) return;
-  snoozed.set(msg.site, Date.now() + focusRule.snooze * 60000);
-  const back = /^https?:\/\//.test(msg.url) ? msg.url : "https://" + msg.site;
+  if (!msg || msg.type !== "snooze" || typeof msg.host !== "string" || !msg.host || !fromPage || !sender.tab || !(focusRule.snooze > 0)) return;
+  snoozed.set(msg.host, Date.now() + focusRule.snooze * 60000);
+  const back = /^https?:\/\//.test(msg.url) ? msg.url : "https://" + msg.host;
   chrome.tabs.update(sender.tab.id, { url: back });
 });
 

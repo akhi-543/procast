@@ -4,11 +4,11 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 // background.js with just enough of `chrome` to load; Focus is set through its `handle`.
-async function focusing(mode, sites) {
+async function focusing(mode, sites, tabs = [], updates = []) {
   const hook = { addListener() {} };
   const chrome = {
     runtime: { onMessage: hook, onStartup: hook, onInstalled: hook, getURL: (p) => p, connectNative() { throw new Error("no host"); } },
-    tabs: { onUpdated: hook, query: async () => [], update() {} },
+    tabs: { onUpdated: hook, query: async () => tabs, update: (id, props) => updates.push([id, props]) },
     alarms: { create() {}, onAlarm: hook },
     windows: { getLastFocused: async () => ({}) },
   };
@@ -32,4 +32,13 @@ test("block mode: a site rule still covers its subdomains only", async () => {
   const blockedHost = await focusing("block", ["music.youtube.com"]);
   assert.equal(blockedHost("https://music.youtube.com/watch?v=x"), "music.youtube.com");
   assert.equal(blockedHost("https://www.youtube.com/watch?v=x"), null);
+});
+
+test("block mode: the blocked page names the rule that matched, snooze stays keyed by the host", async () => {
+  const updates = [];
+  const blockedHost = await focusing("block", ["youtube.com/shorts"], [{ id: 7, url: "https://www.youtube.com/shorts/abc" }], updates);
+  assert.equal(blockedHost("https://www.youtube.com/shorts/abc"), "youtube.com");
+  assert.equal(updates.length, 1);
+  const q = new URL(updates[0][1].url, "http://x/").searchParams;
+  assert.deepEqual([updates[0][0], q.get("site"), q.get("host")], [7, "youtube.com/shorts", "youtube.com"]);
 });
