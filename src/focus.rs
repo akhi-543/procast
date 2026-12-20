@@ -96,7 +96,7 @@ impl Session {
             title: title.trim().to_string(),
             mode,
             apps: clean(apps, norm_app),
-            sites: clean(sites, norm_site),
+            sites: clean(sites, norm_page),
             minutes,
             until: (minutes > 0).then(|| after(now, Duration::from_secs(minutes as u64 * 60))),
             paused_left: None,
@@ -209,13 +209,12 @@ impl Session {
         (self.running() && !nothing).then_some((self.mode, &self.sites[..]))
     }
 
-    /// Whether `host` is off limits: a listed domain (or a subdomain of it) in block mode,
-    /// anything else in allow mode. Allow mode with no sites blocks every site unless
-    /// `allow_empty_sites`.
-    pub fn blocked_site(&self, host: &str) -> bool {
+    /// Whether `site` (a host or a full URL) is off limits: a listed domain (or a subdomain of
+    /// it) or page in block mode, anything else in allow mode. Allow mode with no sites blocks
+    /// every site unless `allow_empty_sites`.
+    pub fn blocked_site(&self, site: &str) -> bool {
         let Some((mode, sites)) = self.site_rule() else { return false };
-        let host = host.to_lowercase();
-        (mode == Mode::Block) == sites.iter().any(|s| host == *s || host.ends_with(&format!(".{s}")))
+        (mode == Mode::Block) == sites.iter().any(|s| covers(s, site))
     }
 
     /// The root row: title, and time left as a timer says it (with no limit, the time run as
@@ -306,6 +305,37 @@ pub fn norm_site(s: &str) -> String {
     let host = s.split(['/', '?', '#']).next().unwrap_or_default();
     let host = host.rsplit('@').next().unwrap_or_default().split(':').next().unwrap_or_default();
     host.trim_matches('.').strip_prefix("www.").unwrap_or(host.trim_matches('.')).to_string()
+}
+
+/// A site rule that may name one page: "https://www.GitHub.com/Rust-Lang/rust/?tab=x" ->
+/// "github.com/rust-lang/rust". A YouTube video (also from youtu.be) is "youtube.com/watch?v=<id>",
+/// the id keeping its case; a link with no path is just the domain.
+pub fn norm_page(s: &str) -> String {
+    let t = s.trim();
+    let t = t.split_once("://").map_or(t, |(_, r)| r);
+    let host = norm_site(t);
+    let after = t[t.find(['/', '?', '#']).unwrap_or(t.len())..].split('#').next().unwrap_or_default();
+    let (path, query) = after.split_once('?').unwrap_or((after, ""));
+    let path = path.trim_end_matches('/');
+    let video = |id: &str| format!("youtube.com/watch?v={id}");
+    if host == "youtu.be" && !path.is_empty() {
+        return video(path.trim_start_matches('/'));
+    }
+    if (host == "youtube.com" || host.ends_with(".youtube.com")) && path.eq_ignore_ascii_case("/watch")
+        && let Some(id) = query.split('&').find_map(|p| p.strip_prefix("v=")).filter(|v| !v.is_empty())
+    {
+        return video(id);
+    }
+    format!("{host}{}", path.to_lowercase())
+}
+
+/// Whether a site rule (a domain, or `norm_page` form for one page) covers `url`: the domain or
+/// a subdomain of it, and for a page rule that page or one under it.
+fn covers(rule: &str, url: &str) -> bool {
+    let (rh, rp) = rule.split_once('/').unwrap_or((rule, ""));
+    let page = if rp.is_empty() { norm_site(url) } else { norm_page(url) };
+    let (ph, pp) = page.split_once('/').unwrap_or((&page, ""));
+    (ph == rh || ph.ends_with(&format!(".{rh}"))) && (rp.is_empty() || pp == rp || pp.starts_with(&format!("{rp}/")))
 }
 
 /// The domain of an http(s) link; None for anything else.
@@ -438,10 +468,10 @@ impl Focus {
         self.last.as_ref().map(|(e, p, _)| (e.clone(), p.clone()))
     }
 
-    /// The domain of `url` if the session keeps it out now.
+    /// The domain of `url` if the session keeps that page out now.
     pub fn blocked_url(&self, url: &str) -> Option<String> {
         let host = host_of(url)?;
-        self.session.as_ref().is_some_and(|s| s.blocked_site(&host)).then_some(host)
+        self.session.as_ref().is_some_and(|s| s.blocked_site(url)).then_some(host)
     }
 }
 
@@ -530,7 +560,7 @@ pub fn pick_look(id: &str) -> (&'static str, String) {
     match id.split_once(':') {
         Some(("cat", name)) => (category_icon(name), name.to_string()),
         Some(("app", exe)) => (g::APP, app_label(exe)),
-        Some((_, host)) => (g::GLOBE, host.to_string()),
+        Some((_, site)) => (if site.contains('/') { g::LINK } else { g::GLOBE }, site.to_string()),
         None => (g::GLOBE, id.to_string()),
     }
 }
@@ -542,7 +572,7 @@ pub fn typed_pick(s: &str) -> Option<String> {
     if s.to_lowercase().ends_with(".exe") {
         return Some(format!("app:{}", norm_app(s)));
     }
-    (s.contains('.') && !s.contains(' ')).then(|| norm_site(s)).filter(|h| h.contains('.')).map(|h| format!("site:{h}"))
+    (s.contains('.') && !s.contains(' ')).then(|| norm_page(s)).filter(|p| p.split('/').next().is_some_and(|h| h.contains('.'))).map(|p| format!("site:{p}"))
 }
 
 /// "Messaging, steam.exe, reddit.com" as ids: a category's name, a program, or a website.
@@ -795,7 +825,7 @@ mod tests {
     #[test]
     fn sites_match_by_domain_suffix() {
         let now = SystemTime::now();
-        let s = session(Mode::Block, &[], &["https://www.reddit.com/r/rust"], now);
+        let s = session(Mode::Block, &[], &["https://www.reddit.com/"], now);
         assert_eq!(s.sites, ["reddit.com"]);
         assert!(s.blocked_site("www.reddit.com"));
         assert!(s.blocked_site("reddit.com"));
@@ -805,6 +835,49 @@ mod tests {
         let allow = session(Mode::Allow, &[], &["docs.rs"], now);
         assert!(!allow.blocked_site("docs.rs") && !allow.blocked_site("a.docs.rs"));
         assert!(allow.blocked_site("reddit.com"));
+    }
+
+    #[test]
+    fn a_link_to_one_page_is_a_page_rule() {
+        assert_eq!(norm_page("https://www.YouTube.com/watch?v=dQw4w9WgXcQ&t=30&list=PL1#x"), "youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(norm_page("https://youtu.be/dQw4w9WgXcQ?si=abc"), "youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(norm_page("m.youtube.com/watch?v=dQw4w9WgXcQ"), "youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(norm_page("https://GitHub.com/Rust-Lang/rust/?tab=x"), "github.com/rust-lang/rust");
+        assert_eq!(norm_page("https://www.reddit.com/"), "reddit.com");
+        assert_eq!(norm_page("reddit.com"), "reddit.com");
+        assert_eq!(norm_page(&norm_page("https://youtu.be/dQw4w9WgXcQ")), "youtube.com/watch?v=dQw4w9WgXcQ", "idempotent");
+    }
+
+    #[test]
+    fn a_page_rule_covers_its_page_and_the_ones_under_it() {
+        let v = "youtube.com/watch?v=dQw4w9WgXcQ";
+        assert!(covers(v, "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=5"));
+        assert!(covers(v, "https://music.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(!covers(v, "https://www.youtube.com/watch?v=other"));
+        assert!(!covers(v, "https://www.youtube.com/"));
+        assert!(covers("reddit.com/r/rust", "https://old.reddit.com/r/Rust/comments/1"));
+        assert!(!covers("reddit.com/r/rust", "https://reddit.com/r/rustlang"));
+        assert!(!covers("reddit.com/r/rust", "https://notreddit.com/r/rust"));
+        assert!(covers("music.youtube.com", "https://music.youtube.com/watch?v=x"), "a whole-site rule matches the real host");
+        assert!(!covers("music.youtube.com", "https://www.youtube.com/watch?v=x"));
+    }
+
+    #[test]
+    fn allow_mode_with_one_video_lets_only_it_through() {
+        let s = Session::new("Watch", Mode::Allow, &[], &["https://youtu.be/dQw4w9WgXcQ".into()], 25, false, SystemTime::now());
+        assert_eq!(s.sites, ["youtube.com/watch?v=dQw4w9WgXcQ"]);
+        assert!(!s.blocked_site("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1"));
+        assert!(s.blocked_site("https://www.youtube.com/watch?v=other") && s.blocked_site("youtube.com"));
+        let f = Focus { session: Some(s), ..Default::default() };
+        assert_eq!(f.blocked_url("https://www.youtube.com/shorts/x").as_deref(), Some("youtube.com"));
+    }
+
+    #[test]
+    fn a_typed_link_keeps_its_page() {
+        assert_eq!(typed_pick("https://www.youtube.com/watch?v=dQw4w9WgXcQ").as_deref(), Some("site:youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert_eq!(typed_pick("Reddit.com").as_deref(), Some("site:reddit.com"));
+        assert_eq!(pick_look("site:github.com/rust-lang/rust"), (g::LINK, "github.com/rust-lang/rust".into()));
+        assert_eq!(pick_look("site:x.com").0, g::GLOBE);
     }
 
     #[test]
@@ -1136,14 +1209,14 @@ mod tests {
     #[test]
     fn picks_are_typed_resolved_and_shown_as_text() {
         let cats = categories(&[]);
-        let ids = pick_ids("Messaging, steam.exe, https://www.Reddit.com/r", &cats).unwrap();
+        let ids = pick_ids("Messaging, steam.exe, https://www.Reddit.com/", &cats).unwrap();
         assert_eq!(ids, ["cat:Messaging", "app:steam.exe", "site:reddit.com"]);
         assert_eq!(picks_text(&ids), "Messaging, steam.exe, reddit.com");
         let (apps, sites) = resolve(&ids, &cats);
         assert!(apps.contains(&"discord.exe".to_string()) && apps.contains(&"steam.exe".to_string()));
         assert!(sites.contains(&"discord.com".to_string()) && sites.contains(&"reddit.com".to_string()));
         assert!(pick_ids("nope", &cats).unwrap_err().contains("No category named nope"));
-        assert_eq!((typed_pick("x.com"), typed_pick("https://www.Reddit.com/r")), (Some("site:x.com".into()), Some("site:reddit.com".into())));
+        assert_eq!((typed_pick("x.com"), typed_pick("https://www.Reddit.com/")), (Some("site:x.com".into()), Some("site:reddit.com".into())));
         assert_eq!((typed_pick("reddit"), typed_pick("two words.com"), typed_pick("x.")), (None, None, None));
         assert_eq!((typed_pick("Steam.EXE"), typed_pick("battle.net.exe")), (Some("app:steam.exe".into()), Some("app:battle.net.exe".into())), "a program, never a website");
     }
