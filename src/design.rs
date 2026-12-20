@@ -1776,7 +1776,8 @@ pub fn action_bar(mark: AnyElement, message: &str, status: bool, right: Vec<AnyE
 
 /// The ActionPanel: `elevated`, 320 wide, at most 320 tall, anchored 8 px above the ActionBar on
 /// the right. `head` is a `panel_head`; `rows` are `panel_row`s. Put it above a `scrim(t.scrim_soft)`.
-pub fn action_panel(head: impl IntoElement, rows: impl IntoIterator<Item = impl IntoElement>, t: &Tokens) -> Div {
+/// `scroll` lets the keys keep the highlighted row in view.
+pub fn action_panel(head: impl IntoElement, rows: impl IntoIterator<Item = impl IntoElement>, scroll: &gpui::ScrollHandle, t: &Tokens) -> Div {
     elevated(t)
         .absolute()
         .right(px(8.))
@@ -1785,7 +1786,7 @@ pub fn action_panel(head: impl IntoElement, rows: impl IntoIterator<Item = impl 
         .max_h(px(320.))
         .p(px(4.))
         .child(head)
-        .child(div().id("panel").min_h_0().flex().flex_col().overflow_y_scroll().children(rows))
+        .child(div().id("panel").min_h_0().flex().flex_col().overflow_y_scroll().track_scroll(scroll).children(rows))
 }
 
 /// The ActionPanel's search field (a panel of more than six actions), at its bottom edge

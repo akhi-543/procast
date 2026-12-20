@@ -1123,6 +1123,8 @@ struct Launcher {
     /// it is dropped before it starts.
     grid_top: Arc<AtomicUsize>,
     ai_scroll: ScrollHandle,
+    /// The Ctrl+K panel's list, so Up and Down keep the highlighted action in view.
+    panel_scroll: ScrollHandle,
     /// Short-lived message in the footer.
     /// The action bar message, with how it should look.
     status: Option<(Tone, String)>,
@@ -1173,6 +1175,7 @@ impl Launcher {
                 } else if let Some((_, sel)) = &mut this.panel {
                     // The ActionPanel's search field: its first match is selected.
                     *sel = 0;
+                    this.panel_scroll.scroll_to_item(0);
                     cx.notify();
                 }
             }),
@@ -1312,6 +1315,7 @@ impl Launcher {
             grid_top: Arc::new(AtomicUsize::new(0)),
             ai: None,
             ai_scroll: ScrollHandle::new(),
+            panel_scroll: ScrollHandle::new(),
             status: None,
             notice,
             hotkey_errors: vec![],
@@ -2634,6 +2638,9 @@ impl Launcher {
 
     /// Scrolls the selected row into view (section headers take list slots too).
     fn scroll_to_selected(&self) {
+        if let Some((_, i)) = &self.panel {
+            return self.panel_scroll.scroll_to_item(*i);
+        }
         if self.grid() {
             if let Some(at) = grid_rows(&self.items, self.grid_cols()).iter().position(|row| matches!(row, GridRow::Cells(c) if c.contains(&self.selected))) {
                 self.grid_list.scroll_to_reveal_item(at);
@@ -7020,7 +7027,7 @@ impl Render for Launcher {
             // A click on it closes the panel; the panel occludes it, so clicks inside stay with the panel.
             [
                 design::scrim(t.scrim_soft).id("panel-scrim").occlude().on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))).into_any_element(),
-                design::action_panel(design::panel_head(design::icon_tile(&item.icon, &t, false, item.tint), &item.title, &t), rows, &t).children(search).occlude().into_any_element(),
+                design::action_panel(design::panel_head(design::icon_tile(&item.icon, &t, false, item.tint), &item.title, &t), rows, &self.panel_scroll, &t).children(search).occlude().into_any_element(),
             ]
         });
         let dialog = self.confirm.as_ref().map(|c| {
@@ -7137,6 +7144,8 @@ impl Render for Launcher {
                     Some(_) => None,
                     None => this.items.get(this.selected).cloned().filter(|it| it.section.as_deref() != Some(EMPTY) || !it.extra.is_empty()).filter(|it| it.act != Act::None || !it.extra.is_empty()).map(|it| (it, 0)),
                 };
+                // Each panel opens at its top, not where the last one was scrolled.
+                this.panel_scroll = ScrollHandle::new();
                 // A long panel has a search field, and typing goes there.
                 if this.panel_filtered() {
                     this.menu_input.update(cx, |s, cx| s.emplace("", cx));
