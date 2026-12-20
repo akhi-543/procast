@@ -3,8 +3,9 @@
 //   {t: "tabs"}                      -> {t: "tabs", browser, tabs: [{id, window, title, url, icon}]}
 //   {t: "activate", id, window}      -> {t: "activate", ok}
 //   {t: "open", url}                 -> {t: "open", ok, existing}: the tab already showing url, else a new one
-//   {t: "focusSites", mode, sites, snooze} -> {t: "focusSites", ok}: Focus. mode "block" sends tabs on those domains
-//                                       (and their subdomains) to blocked.html, "allow" sends every other tab there, "off"
+//   {t: "focusSites", mode, sites, snooze} -> {t: "focusSites", ok}: Focus. A site is a domain ("reddit.com") or one page
+//                                       ("reddit.com/r/rust", "youtube.com/watch?v=<id>"). mode "block" sends tabs on those
+//                                       (a domain's subdomains too) to blocked.html, "allow" sends every other tab there, "off"
 //                                       stops. The page's Snooze lets its site through for `snooze` minutes.
 //   {t: "active"}                   -> {t: "active", browser, focused, host, audible}: Screen Time. The active tab of the last
 //                                       focused window; focused = that window has OS focus, host = "" unless an http(s) page.
@@ -56,12 +57,38 @@ function webHost(url) {
   }
 }
 
+// A page as "host/path" (host as webHost, path lower-case without a trailing "/"); a YouTube video,
+// whichever way it is linked, is "youtube.com/watch?v=<id>". Query and fragment are dropped otherwise.
+// Mirrors norm_page in src/focus.rs. null for anything but an http(s) page.
+function pageKey(url) {
+  const host = webHost(url);
+  if (host === null) return null;
+  const u = new URL(url);
+  const path = u.pathname.replace(/\/+$/, "");
+  const video = (id) => "youtube.com/watch?v=" + id;
+  if (host === "youtu.be" && path) return video(path.replace(/^\/+/, ""));
+  const id = u.searchParams.get("v");
+  if ((host === "youtube.com" || host.endsWith(".youtube.com")) && path.toLowerCase() === "/watch" && id) return video(id);
+  return host + path.toLowerCase();
+}
+
+// Whether a site rule (a host, or "host/path" for one page) covers url: that host or a subdomain,
+// and for a page rule that page or one under it. Mirrors covers in src/focus.rs.
+function covers(rule, url) {
+  const split = (s) => (s.includes("/") ? [s.slice(0, s.indexOf("/")), s.slice(s.indexOf("/") + 1)] : [s, ""]);
+  const [rh, rp] = split(rule);
+  const page = rp ? pageKey(url) : webHost(url);
+  if (page === null) return false;
+  const [ph, pp] = split(page);
+  return (ph === rh || ph.endsWith("." + rh)) && (!rp || pp === rp || pp.startsWith(rp + "/"));
+}
+
 function blockedHost(url) {
   if (focusRule.mode === "off") return null;
   const host = webHost(url);
   if (host === null) return null;
   if ((snoozed.get(host) || 0) > Date.now()) return null;
-  const listed = focusRule.sites.some((s) => host === s || host.endsWith("." + s));
+  const listed = focusRule.sites.some((s) => covers(s, url));
   return (focusRule.mode === "block") === listed ? host : null;
 }
 
