@@ -376,12 +376,20 @@ fn import_screen_time_form() -> Vec<FormField> {
 
 /// Typed text that looks like a website or names a program puts "Block x.com" / "Block
 /// steam.exe" (or "Allow …", by `verb`) at the top of the Block menu, whatever the search matches.
+/// A link to one page gives two rows instead: "this page" and "all of the site".
 fn site_lead(entries: &mut Vec<menu::Entry>, verb: &str, typed: &str) {
     entries.retain(|e| !e.always);
     if let Some(id) = focus::typed_pick(typed) {
         let (glyph, _) = focus::pick_look(&id);
         let name = id.split_once(':').map_or("", |(_, v)| v);
-        entries.insert(0, menu::Entry { label: format!("{verb} {name}"), icon: Some(glyph), always: true, id, ..Default::default() });
+        let lead = match name.split_once('/') {
+            Some((host, _)) => {
+                let site = menu::Entry { label: format!("{verb} all of {host}"), icon: Some(focus::pick_look(&format!("site:{host}")).0), always: true, id: format!("site:{host}"), ..Default::default() };
+                [menu::Entry { label: format!("{verb} this page"), sub: name.into(), icon: Some(glyph), always: true, id, ..Default::default() }, site].into()
+            }
+            None => vec![menu::Entry { label: format!("{verb} {name}"), icon: Some(glyph), always: true, id, ..Default::default() }],
+        };
+        entries.splice(0..0, lead);
     }
 }
 
@@ -8193,6 +8201,14 @@ mod tests {
         assert_eq!((entries[0].label.as_str(), entries.len()), ("Allow x.com", 11), "the typed row is replaced, never stacked");
         site_lead(&mut entries, "Block", "Steam.exe");
         assert_eq!((entries[0].label.as_str(), entries[0].id.as_str(), entries[0].icon), ("Block steam.exe", "app:steam.exe", Some(g::APP)), "a program, never a website");
+        site_lead(&mut entries, "Allow", "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3");
+        assert_eq!(
+            entries.iter().take(2).map(|e| (e.label.as_str(), e.id.as_str(), e.always)).collect::<Vec<_>>(),
+            [("Allow this page", "site:youtube.com/watch?v=dQw4w9WgXcQ", true), ("Allow all of youtube.com", "site:youtube.com", true)]
+        );
+        assert_eq!((entries[0].sub.as_str(), entries[0].icon), ("youtube.com/watch?v=dQw4w9WgXcQ", Some(g::LINK)));
+        site_lead(&mut entries, "Block", "x.com");
+        assert_eq!((entries[0].label.as_str(), entries[1].always), ("Block x.com", false), "both page rows go when the text changes");
         site_lead(&mut entries, "Block", "news");
         assert_eq!(entries.len(), 10, "not a website: no row");
     }
