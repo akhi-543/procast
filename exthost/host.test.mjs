@@ -59,3 +59,19 @@ test("a no-view command that fails reports it and ends its worker", async (t) =>
     assert.match(seen.find((m) => m.t === "exit").error, /boom/);
   }
 });
+
+test("React is its production build, and neither the extension nor what it starts sees NODE_ENV", async (t) => {
+  const { supportPath } = await runNoView(
+    t,
+    `const { LocalStorage } = require("@raycast/api");
+     const { execFileSync } = require("node:child_process");
+     module.exports = async () => {
+       LocalStorage.setItem("react", "act" in require("react") ? "development" : "production");
+       LocalStorage.setItem("jsx", "_store" in require("react/jsx-runtime").jsx("a", {}) ? "development" : "production");
+       LocalStorage.setItem("env", String(process.env.NODE_ENV));
+       LocalStorage.setItem("child", execFileSync(process.execPath, ["-p", "String(process.env.NODE_ENV)"], { encoding: "utf8" }).trim());
+     };`,
+  );
+  const inherited = String(process.env.NODE_ENV);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(supportPath, ".procast-localstorage.json"), "utf8")), { react: "production", jsx: "production", env: inherited, child: inherited });
+});

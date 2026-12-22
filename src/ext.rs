@@ -203,6 +203,28 @@ pub fn read_store(repo: &Path) -> Vec<StoreEntry> {
     out
 }
 
+/// Held while git works in `store_repo`: the list shows before its sync ends, so an install
+/// can start meanwhile, and the sync's `git reset` must not pull files from under it.
+pub static STORE_GIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The store index for the launcher: `send` gets the one on disk at once. When that isn't
+/// `fresh`, `sync` (17 s and more) brings it up to date and `send` gets it again if it changed.
+pub fn load_index(repo: &Path, fresh: bool, sync: impl FnOnce(), mut send: impl FnMut(Vec<StoreEntry>)) {
+    let old = read_store(repo);
+    if fresh {
+        return send(old);
+    }
+    let shown = !old.is_empty();
+    if shown {
+        send(old.clone());
+    }
+    sync();
+    let new = read_store(repo);
+    if !shown || new != old {
+        send(new);
+    }
+}
+
 // ---- host process -------------------------------------------------------------------
 
 /// Where exthost/ lives: next to the exe (installed), or the repo root (dev builds).
@@ -908,6 +930,35 @@ mod tests {
 
         let md = markdown_lines("# Title\nSee [docs](https://x.y) and **bold**\n![img](a.png)\n- item\n```\ncode\n```");
         assert_eq!(md, [(1, "Title".to_string()), (0, "See docs and bold".into()), (8, "a.png".into()), (0, "• item".into()), (9, "code".into())]);
+    }
+
+    #[test]
+    fn an_old_store_index_shows_before_it_syncs() {
+        let repo = crate::test_dir("store-index");
+        let add = |name: &str| {
+            let dir = repo.join("extensions").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("package.json"), json!({"name": name, "title": name}).to_string()).unwrap();
+        };
+        let run = |fresh: bool, sync: &dyn Fn()| {
+            let log = std::cell::RefCell::new(vec![]);
+            load_index(
+                &repo,
+                fresh,
+                || {
+                    log.borrow_mut().push("sync".to_string());
+                    sync();
+                },
+                |s| log.borrow_mut().push(s.iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(" ")),
+            );
+            log.into_inner()
+        };
+        assert_eq!(run(false, &|| add("a")), ["sync", "a"], "the first time there is nothing to show yet");
+        assert_eq!(run(true, &|| ()), ["a"], "a fresh index needs no sync");
+        assert_eq!(run(false, &|| add("b")), ["a", "sync", "a b"], "the old one at once, then the new one");
+        assert_eq!(run(false, &|| ()), ["a b", "sync"], "nothing new: the list is left alone");
+        let _ = std::fs::remove_dir_all(&repo);
+        assert_eq!(run(false, &|| ()), ["sync", ""], "no index and no network: an empty list, not Loading for ever");
     }
 
     #[test]

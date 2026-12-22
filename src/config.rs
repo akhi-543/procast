@@ -1,7 +1,7 @@
 //! `%APPDATA%\procast\config.toml`: the only settings store. Unknown keys are ignored,
 //! so settings for later phases can already live in the file.
 
-use std::{collections::BTreeMap, fs, path::PathBuf, time::SystemTime};
+use std::{cell::RefCell, collections::BTreeMap, fs, path::PathBuf, rc::Rc, time::SystemTime};
 
 use serde::Deserialize;
 
@@ -1252,8 +1252,8 @@ pub fn removable_wanted(text: &str) -> bool {
 pub fn shown_value(text: &str, path: &[String]) -> String {
     // A snippet or quicklink field has no default: the template's own examples are not yours.
     let default = || if table_field(path).is_some() { None } else { read_opt(TEMPLATE, path) };
-    let text = if is_translator(path) { migrate_translator(text) } else { text.to_string() };
-    read_opt(&text, path).or_else(default).unwrap_or_default()
+    let own = if is_translator(path) { read_opt(&migrate_translator(text), path) } else { read_opt(text, path) };
+    own.or_else(default).unwrap_or_default()
 }
 
 fn is_translator(path: &[String]) -> bool {
@@ -1265,10 +1265,12 @@ fn is_translator(path: &[String]) -> bool {
 /// rewritten as `Translator` reads them, so a row shows and saves what is in effect; other
 /// text, or text that doesn't parse, comes back as it was.
 fn migrate_translator(text: &str) -> String {
-    let Ok(mut doc) = text.trim_start_matches('\u{feff}').parse::<toml_edit::DocumentMut>() else { return text.into() };
-    let Some(table) = doc.get_mut("translator").and_then(|t| t.as_table_mut()) else { return text.into() };
+    let Some(doc) = doc_of(text) else { return text.into() };
+    let Some(table) = doc.get("translator").and_then(|t| t.as_table()) else { return text.into() };
     let old = table.contains_key("to") || table.contains_key("prefill_selection") || table.get("primary").and_then(|p| p.as_str()).is_some_and(|p| matches!(p, "copy" | "paste"));
     let Some(t) = old.then(|| parse(text).ok()).flatten().map(|c| c.translator) else { return text.into() };
+    let mut doc = (*doc).clone();
+    let Some(table) = doc.get_mut("translator").and_then(|t| t.as_table_mut()) else { return text.into() };
     table.remove("to");
     table.remove("prefill_selection");
     for (key, value) in [("from", t.from.into()), ("primary", t.primary.into()), ("secondary", t.secondary.into()), ("action", t.action.into()), ("fill_selection", t.fill_selection.into())] {
@@ -1296,8 +1298,27 @@ fn table_field(path: &[String]) -> Option<(&str, usize, &str)> {
     }
 }
 
+/// `text` parsed; None when it isn't TOML. The last few are kept: a Settings page asks for a
+/// value per row on every frame, from the file, the template and the migrated translator.
+fn doc_of(text: &str) -> Option<Rc<toml_edit::DocumentMut>> {
+    const KEEP: usize = 4;
+    thread_local! {
+        /// Newest used first.
+        static DOCS: RefCell<Vec<(String, Option<Rc<toml_edit::DocumentMut>>)>> = const { RefCell::new(Vec::new()) };
+    }
+    DOCS.with_borrow_mut(|docs| {
+        if let Some(i) = docs.iter().position(|(t, _)| t == text) {
+            docs[..=i].rotate_right(1);
+        } else {
+            docs.insert(0, (text.into(), text.trim_start_matches('\u{feff}').parse().ok().map(Rc::new)));
+            docs.truncate(KEEP);
+        }
+        docs[0].1.clone()
+    })
+}
+
 fn read_opt(text: &str, path: &[String]) -> Option<String> {
-    let doc = text.trim_start_matches('\u{feff}').parse::<toml_edit::DocumentMut>().ok()?;
+    let doc = doc_of(text)?;
     let mut item = doc.as_item();
     if let Some((list, i, field)) = table_field(path)
         && let Some(tables) = item.get(list).and_then(|t| t.as_array_of_tables())
@@ -1645,5 +1666,38 @@ enabled = true").unwrap().screen_time.enabled);
 
         let t = parse("[theme]\nmode = 'dark'\nselected = '#ff0000'").unwrap().theme;
         assert_eq!((t.mode.as_str(), t.selected.as_deref()), ("dark", Some("#ff0000")));
+    }
+    #[test]
+    fn a_settings_page_parses_the_config_once() {
+        let p = |s: &str| s.split('.').map(String::from).collect::<Vec<_>>();
+        let (a, b) = ("max_results = 5\n[translator]\nto = \"FR\"\n", "max_results = 6\n");
+        let first = doc_of(a).unwrap();
+        // One page's rows: a set key, a default from the template, and a migrated translator key.
+        assert_eq!((shown_value(a, &p("max_results")), shown_value(a, &p("launcher.history"))), ("5".into(), "true".into()));
+        assert_eq!(shown_value(a, &p("translator.primary")).to_lowercase(), "fr");
+        assert!(Rc::ptr_eq(&first, &doc_of(a).unwrap()), "still the first parse");
+        // A save is seen at once, and text that isn't TOML is remembered too.
+        assert_eq!(shown_value(b, &p("max_results")), "6");
+        assert_eq!(shown_value("max_results = ", &p("max_results")), shown_value("", &p("max_results")), "the default while it doesn't parse");
+        assert_eq!(shown_value(a, &p("max_results")), "5");
+    }
+
+    #[test]
+    #[ignore = "cargo test bench_shown_value -- --ignored --nocapture"]
+    fn bench_shown_value() {
+        let p = |s: &str| s.split('.').map(String::from).collect::<Vec<_>>();
+        let text = "max_results = 5\n[launcher]\nfiles = true\n";
+        for key in ["max_results", "launcher.history", "translator.primary"] {
+            let (path, t) = (p(key), std::time::Instant::now());
+            for _ in 0..50 {
+                std::hint::black_box(shown_value(text, &path));
+            }
+            println!("{key:>20}: {:.1?} each", t.elapsed() / 50);
+        }
+        let t = std::time::Instant::now();
+        for _ in 0..50 {
+            std::hint::black_box(parse(TEMPLATE).unwrap());
+        }
+        println!("{:>20}: {:.1?} each", "parse", t.elapsed() / 50);
     }
 }

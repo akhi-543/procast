@@ -3,9 +3,11 @@
 //! runs on its own worker with a generation counter (files.rs).
 
 use std::{
+    cell::RefCell,
     collections::HashMap,
     fs,
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -962,7 +964,8 @@ pub fn clipboard(query: &str, entries: &[Entry], max: usize, matcher: &mut Match
             Kind::Files(files) => {
                 let name = file_name(&files[0]).to_string();
                 let title = if files.len() > 1 { format!("{name} and {} more", files.len() - 1) } else { name };
-                let folder = files.len() == 1 && std::path::Path::new(&files[0]).is_dir();
+                // Never the disk: this runs for every entry on every key.
+                let folder = files.len() == 1 && e.folder.unwrap_or_else(|| std::path::Path::new(&files[0]).extension().is_none());
                 let sub = if files.len() > 1 { format!("{} files", files.len()) } else if folder { "Folder".into() } else { "File".into() };
                 (title, sub, Icon::Vector(if folder { g::FOLDER } else { g::DOCUMENT }), format!("file {}", e.text))
             }
@@ -1007,7 +1010,25 @@ pub fn toned(e: &'static str, tone: &str) -> &'static str {
     }
 }
 
-pub fn emoji(query: &str, max: usize, matcher: &mut Matcher, cfg: &crate::config::Emoji) -> Vec<Item> {
+/// The skin tone and action some emoji rows were built for, and the rows.
+type EmojiRows = (String, String, Rc<Vec<Item>>);
+thread_local! {
+    static EMOJI_ROWS: RefCell<Option<EmojiRows>> = const { RefCell::new(None) };
+}
+
+/// Every emoji as a row, in the settings' skin tone and Enter action; built once for each.
+fn emoji_rows(cfg: &crate::config::Emoji) -> Rc<Vec<Item>> {
+    EMOJI_ROWS.with_borrow_mut(|kept| match kept {
+        Some((tone, action, rows)) if *tone == cfg.skin_tone && *action == cfg.action => rows.clone(),
+        _ => {
+            let rows = Rc::new(build_emoji_rows(cfg));
+            *kept = Some((cfg.skin_tone.clone(), cfg.action.clone(), rows.clone()));
+            rows
+        }
+    })
+}
+
+fn build_emoji_rows(cfg: &crate::config::Emoji) -> Vec<Item> {
     let row = |e: &'static emojis::Emoji| {
         use emojis::Group as G;
         let group = match e.group() {
@@ -1030,12 +1051,15 @@ pub fn emoji(query: &str, max: usize, matcher: &mut Matcher, cfg: &crate::config
     // The tone variants have their own entries; the chosen tone is applied to the base ones.
     // ponytail: Segoe UI Emoji draws up to Emoji 15.1; newer ones would be empty boxes. Raise when Windows ships them.
     let drawn = |e: &emojis::Emoji| e.unicode_version() <= emojis::UnicodeVersion::new(15, 1);
-    let all = || emojis::iter().filter(move |e| drawn(e) && e.skin_tone().is_none_or(|t| t == emojis::SkinTone::Default));
+    emojis::iter().filter(|e| drawn(e) && e.skin_tone().is_none_or(|t| t == emojis::SkinTone::Default)).map(row).collect()
+}
+
+pub fn emoji(query: &str, max: usize, matcher: &mut Matcher, cfg: &crate::config::Emoji) -> Vec<Item> {
+    let rows = emoji_rows(cfg);
     let q = query.trim();
     if q.is_empty() {
-        return all().take(max).map(|e| { let it = row(e); let s = it.accessory.clone(); it.sec(s) }).collect();
+        return rows.iter().take(max).map(|it| it.clone().sec(it.accessory.clone())).collect();
     }
-    let rows: Vec<Item> = all().map(row).collect();
     fuzzy(q, rows.iter(), &Frecency::default(), matcher).into_iter().take(max).map(|(_, it)| it.clone()).collect()
 }
 
@@ -1093,6 +1117,37 @@ mod tests {
             let n = (0..20).map(|_| emoji(q, 400, &mut m, &e).len()).last().unwrap();
             println!("{q:>10}: {n} rows, {:.2?} each", t.elapsed() / 20);
         }
+    }
+
+    #[test]
+    fn emoji_rows_are_built_once_per_setting() {
+        let e = crate::config::Emoji::default();
+        let first = emoji_rows(&e);
+        assert!(first.len() > 1000);
+        assert!(Rc::ptr_eq(&first, &emoji_rows(&crate::config::Emoji { columns: 4, ..e.clone() })), "the same rows for the next key");
+        let thumb = |cfg: &crate::config::Emoji| emoji_rows(cfg).iter().find(|it| it.title == "thumbs up").unwrap().act.clone();
+        let dark = crate::config::Emoji { skin_tone: "dark".into(), ..e.clone() };
+        assert_eq!((thumb(&e), thumb(&dark)), (Act::Paste("👍".into()), Act::Paste("👍🏿".into())), "another skin tone");
+        assert_eq!(thumb(&crate::config::Emoji { action: "copy".into(), ..dark }), Act::Copy("👍🏿".into()), "another action");
+        assert_eq!(thumb(&e), Act::Paste("👍".into()), "and back");
+    }
+
+    #[test]
+    fn copied_files_are_labelled_without_looking_at_the_disk() {
+        use crate::clipboard::Kind;
+        let mut m = Matcher::new(nucleo_matcher::Config::DEFAULT);
+        let mut row = |path: &str, folder| {
+            let e = Entry { kind: Kind::Files(vec![path.into()]), folder, ..Entry::text(path, now()) };
+            let it = clipboard("", &[e], 1, &mut m, &mut |_| None).remove(0);
+            (it.title, it.subtitle)
+        };
+        let is = |name: &str, kind: &str| (name.to_string(), kind.to_string());
+        // Neither path exists: what was kept at copy time decides.
+        assert_eq!(row(r"C:\no-such\v1.2", Some(true)), is("v1.2", "Folder"));
+        assert_eq!(row(r"C:\no-such\Makefile", Some(false)), is("Makefile", "File"));
+        // Entries from before it was kept go by the name; a real folder with a dot reads as a file.
+        assert_eq!(row(r"C:\no-such\photos", None), is("photos", "Folder"));
+        assert_eq!(row(r"C:\no-such\a.pdf", None), is("a.pdf", "File"));
     }
 
     #[test]

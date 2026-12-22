@@ -5036,8 +5036,8 @@ impl Launcher {
         }
     }
 
-    /// Reads the store index in the background, syncing the sparse clone first when it's
-    /// missing or more than a day old.
+    /// Reads the store index in the background, then syncs the sparse clone when it's missing
+    /// or more than a day old.
     fn load_store(&mut self) {
         if self.store_loading || self.store.is_some() {
             return;
@@ -5051,7 +5051,8 @@ impl Launcher {
             let fresh = std::fs::metadata(repo.join(".git").join("FETCH_HEAD")).or_else(|_| std::fs::metadata(repo.join(".git").join("HEAD")))
                 .and_then(|m| m.modified())
                 .is_ok_and(|t| t.elapsed().is_ok_and(|e| e < Duration::from_secs(86400)));
-            if !fresh {
+            let sync = || {
+                let _git = ext::STORE_GIT.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = std::process::Command::new(node)
                     .arg(host_dir.join("install.mjs"))
@@ -5060,8 +5061,8 @@ impl Launcher {
                     .stderr(std::process::Stdio::null())
                     .creation_flags(0x0800_0000)
                     .status();
-            }
-            let _ = tx.unbounded_send(Msg::Store(ext::read_store(&repo)));
+            };
+            ext::load_index(&repo, fresh, sync, |entries| drop(tx.unbounded_send(Msg::Store(entries))));
         });
     }
 
@@ -5078,6 +5079,13 @@ impl Launcher {
         cx.notify();
         std::thread::spawn(move || {
             use std::os::windows::process::CommandExt;
+            // A folder of your own is built from a copy, away from the store's clone.
+            let _git = (!std::path::Path::new(&what).is_dir()).then(|| {
+                if ext::STORE_GIT.try_lock().is_err() {
+                    let _ = tx.unbounded_send(Msg::Install(format!("Waiting to install {what}…"), None));
+                }
+                ext::STORE_GIT.lock().unwrap_or_else(|e| e.into_inner())
+            });
             let _ = std::fs::create_dir_all(&dir);
             let child = std::process::Command::new(node)
                 .arg(host_dir.join("install.mjs"))
@@ -5482,10 +5490,13 @@ impl Launcher {
             }
             Msg::Store(entries) => {
                 self.store_loading = false;
-                self.status = Some((Tone::Info, format!("{} Windows-capable extensions", entries.iter().filter(|s| s.windows).count())));
+                // It comes again when the sync finds something new, maybe over an install's progress.
+                if self.store.is_none() {
+                    self.status = Some((Tone::Info, format!("{} Windows-capable extensions", entries.iter().filter(|s| s.windows).count())));
+                }
                 self.store = Some(entries);
                 if self.mode == Mode::Store {
-                    self.refresh(cx);
+                    self.refresh_keeping(cx);
                 }
             }
             Msg::TrayMusic(id) => self.music_tray_act(&id, cx),

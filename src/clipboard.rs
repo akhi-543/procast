@@ -63,12 +63,15 @@ pub struct Entry {
     /// The program it was copied from ("chrome.exe"), when known.
     #[serde(default)]
     pub app: String,
+    /// One copied path: whether it was a folder. None for the rest, and for entries from before this was kept.
+    #[serde(default)]
+    pub folder: Option<bool>,
 }
 
 impl Entry {
     #[cfg(test)]
     pub fn text(text: impl Into<String>, at: u64) -> Self {
-        Self { text: text.into(), at, kind: Kind::Text, pinned: false, app: String::new() }
+        Self { text: text.into(), at, kind: Kind::Text, pinned: false, app: String::new(), folder: None }
     }
 
     /// What tells entries apart; actions name an entry by it.
@@ -161,7 +164,7 @@ impl History {
             let path = self.image_path(id);
             if !path.exists() {
                 let _ = fs::create_dir_all(self.clips());
-                match protect(&png) {
+                match protect(&pad(png, 0)) {
                     Some(b) if fs::write(&path, &b).is_ok() => {}
                     _ => return,
                 }
@@ -210,7 +213,7 @@ impl History {
 
     /// Also deletes image files no entry points at any more.
     fn save(&self) {
-        if let Some(bytes) = serde_json::to_vec(&self.entries).ok().and_then(|j| protect(&j)) {
+        if let Some(bytes) = serde_json::to_vec(&self.entries).ok().and_then(|j| protect(&pad(j, b' '))) {
             let _ = fs::write(&self.path, bytes);
         }
         let live: Vec<String> = self.entries.iter().filter_map(|e| if let Kind::Image { id, .. } = &e.kind { Some(format!("{id}.png")) } else { None }).collect();
@@ -229,7 +232,15 @@ impl History {
 
 /// The PNG in an image entry's file (`History::image_path`), decrypted: for a worker thread.
 pub fn png_at(path: &std::path::Path) -> Option<Vec<u8>> {
-    unprotect(&fs::read(path).ok()?)
+    unprotect(&fs::read(path).ok()?).map(trim_png)
+}
+
+/// A PNG without the zeros after it: `push`'s padding, or a clipboard block longer than its data.
+/// A PNG itself ends in its last chunk's checksum, 0x82.
+fn trim_png(mut png: Vec<u8>) -> Vec<u8> {
+    let end = png.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+    png.truncate(end);
+    png
 }
 
 /// A PNG as a GPUI image (BGRA), fitted inside `max` × `max`.
@@ -279,6 +290,17 @@ fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
     let v = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec() };
     unsafe { _ = LocalFree(Some(HLOCAL(out.pbData as _))) };
     v
+}
+
+/// `data`, lengthened with `with` to a length DPAPI is quick with. Measured on Windows 11: it
+/// takes about 8 times as long when the length mod 16 is 0 to 7 as when it is 8 to 15.
+/// The padding must be something an older procast reads past: spaces after JSON, zeros after a PNG.
+fn pad(mut data: Vec<u8>, with: u8) -> Vec<u8> {
+    let over = data.len() % 16;
+    if over < 8 {
+        data.resize(data.len() + 8 - over, with);
+    }
+    data
 }
 
 fn protect(data: &[u8]) -> Option<Vec<u8>> {
@@ -444,11 +466,20 @@ pub fn text() -> Option<String> {
     with_clipboard(None, || Some(utf16_z(&unsafe { bytes_of(CF_UNICODETEXT.0 as u32) }?)))
 }
 
+/// The clipboard's contents as they lie there.
+enum Raw {
+    Files(Vec<String>),
+    Text(Vec<u8>),
+    Png(Vec<u8>),
+    Dib(Vec<u8>),
+}
+
 /// What was just copied: files, else text, else an image (Office puts a picture of copied
 /// cells next to their text; the text is what you want back).
 fn read(ignore: &[String]) -> Option<(Entry, Option<Vec<u8>>)> {
     let png_format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
-    with_clipboard(None, || unsafe {
+    // Only copies bytes: no other app can copy or paste while the clipboard is open.
+    let (raw, app) = with_clipboard(None, || unsafe {
         if excluded() {
             return None;
         }
@@ -456,8 +487,6 @@ fn read(ignore: &[String]) -> Option<(Entry, Option<Vec<u8>>)> {
         if ignore.contains(&app) {
             return None;
         }
-        let at = crate::search::now();
-        let entry = |text: String, kind| Entry { text, at, kind, pinned: false, app: app.clone() };
         if let Ok(h) = GetClipboardData(CF_HDROP.0 as u32) {
             let drop = HDROP(h.0);
             let n = DragQueryFileW(drop, u32::MAX, None);
@@ -469,19 +498,41 @@ fn read(ignore: &[String]) -> Option<(Entry, Option<Vec<u8>>)> {
                 })
                 .collect();
             if !files.is_empty() {
-                return Some((entry(files.join("\n"), Kind::Files(files)), None));
+                return Some((Raw::Files(files), app));
             }
         }
-        if let Some(b) = bytes_of(CF_UNICODETEXT.0 as u32) {
-            return Some((entry(utf16_z(&b), Kind::Text), None));
+        let raw = bytes_of(CF_UNICODETEXT.0 as u32)
+            .map(Raw::Text)
+            .or_else(|| bytes_of(png_format).filter(|b| b.starts_with(b"\x89PNG")).map(Raw::Png))
+            .or_else(|| bytes_of(CF_DIB.0 as u32).map(Raw::Dib))?;
+        Some((raw, app))
+    })?;
+    entry_of(raw, app, crate::search::now())
+}
+
+/// The history entry for what was copied, with an image's PNG.
+fn entry_of(raw: Raw, app: String, at: u64) -> Option<(Entry, Option<Vec<u8>>)> {
+    let entry = |text: String, kind| Entry { text, at, kind, pinned: false, app, folder: None };
+    let png = match raw {
+        Raw::Files(files) => {
+            // Looked up once, now: a share that has gone since takes 20 s to say so.
+            let folder = (files.len() == 1).then(|| std::path::Path::new(&files[0]).is_dir());
+            return Some((Entry { folder, ..entry(files.join("\n"), Kind::Files(files)) }, None));
         }
-        let png = bytes_of(png_format).filter(|b| b.starts_with(b"\x89PNG")).or_else(|| dib_to_png(&bytes_of(CF_DIB.0 as u32)?))?;
-        if png.len() > MAX_IMAGE_BYTES {
-            return None;
-        }
-        let (w, h) = image::load_from_memory(&png).ok().map(|i| (i.width(), i.height()))?;
-        Some((entry(String::new(), Kind::Image { id: hash(&png), w, h, bytes: png.len() }), Some(png)))
-    })
+        Raw::Text(b) => return Some((entry(utf16_z(&b), Kind::Text), None)),
+        Raw::Png(b) => trim_png(b),
+        Raw::Dib(b) => dib_to_png(&b)?,
+    };
+    if png.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let (w, h) = png_size(&png)?;
+    Some((entry(String::new(), Kind::Image { id: hash(&png), w, h, bytes: png.len() }), Some(png)))
+}
+
+/// A PNG's width and height, from its header.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(png)).with_guessed_format().ok()?.into_dimensions().ok()
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -548,14 +599,19 @@ pub enum Put<'a> {
 /// Replaces the clipboard. `owner` must be a window of ours (Windows refuses data from a
 /// clipboard opened without one). `hidden` keeps procast's own history from recording it.
 pub fn set(owner: HWND, what: Put, hidden: bool) -> bool {
+    // Decoded before the clipboard is opened: other apps can't use it meanwhile.
+    let dib = match &what {
+        Put::Image(png) => {
+            let Some(dib) = png_to_dib(png) else { return false };
+            dib
+        }
+        _ => vec![],
+    };
     with_clipboard(Some(owner), || unsafe {
         EmptyClipboard().ok()?;
         let ok = match what {
             Put::Text(s) => put(CF_UNICODETEXT.0 as u32, &s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
-            Put::Image(png) => {
-                let dib = png_to_dib(png)?;
-                put(RegisterClipboardFormatW(w!("PNG")), png) & put(CF_DIB.0 as u32, &dib)
-            }
+            Put::Image(png) => put(RegisterClipboardFormatW(w!("PNG")), png) & put(CF_DIB.0 as u32, &dib),
             Put::Files(paths) => {
                 let head = DROPFILES { pFiles: size_of::<DROPFILES>() as u32, pt: POINT::default(), fNC: false.into(), fWide: true.into() };
                 let mut data = std::slice::from_raw_parts(&head as *const _ as *const u8, size_of::<DROPFILES>()).to_vec();
@@ -646,6 +702,99 @@ mod tests {
         assert!(text.to_lowercase().contains("procast"), "{text}");
     }
 
+    fn tiny_png() -> Vec<u8> {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8 * 80, y as u8 * 100, 7, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        png.into_inner()
+    }
+
+    #[test]
+    fn what_is_encrypted_gets_a_length_dpapi_is_quick_with() {
+        for n in 0..40 {
+            let out = pad(vec![1; n], b' ');
+            assert!(out.len() % 16 >= 8, "{n} bytes became {}", out.len());
+            assert!(out.len() < n + 16 && out[..n].iter().all(|b| *b == 1) && out[n..].iter().all(|b| *b == b' '), "only padding is added");
+        }
+    }
+
+    #[test]
+    fn a_picture_is_measured_from_its_header() {
+        let png = tiny_png();
+        let cut = &png[..png.len() - 20];
+        assert!(image::load_from_memory(cut).is_err(), "its pixels are cut off");
+        assert_eq!((png_size(&png), png_size(cut), png_size(b"no")), (Some((3, 2)), Some((3, 2)), None));
+    }
+
+    #[test]
+    fn a_copy_becomes_an_entry() {
+        let of = |raw| entry_of(raw, "app.exe".into(), 7).unwrap();
+        let dir = crate::test_dir("clip-entry");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a");
+        fs::write(&file, "x").unwrap();
+        let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let files = |paths: &[&std::path::Path]| of(Raw::Files(paths.iter().map(|p| path(p)).collect())).0;
+        assert_eq!((files(&[&dir]).folder, files(&[&file]).folder), (Some(true), Some(false)), "kept at copy time");
+        let two = files(&[&dir, &file]);
+        assert_eq!((two.folder, two.text), (None, format!("{}\n{}", path(&dir), path(&file))));
+        let _ = fs::remove_dir_all(&dir);
+
+        let png = tiny_png();
+        let (e, kept) = of(Raw::Png(png.clone()));
+        assert_eq!((e.kind, e.app.as_str(), e.at), (Kind::Image { id: hash(&png), w: 3, h: 2, bytes: png.len() }, "app.exe", 7));
+        assert_eq!(kept, Some(png.clone()));
+        let longer = [png.as_slice(), &[0; 9]].concat();
+        assert_eq!(of(Raw::Png(longer)).1, Some(png.clone()), "a longer clipboard block is the same picture");
+        let (e, kept) = of(Raw::Dib(png_to_dib(&png).unwrap()));
+        assert!(matches!(e.kind, Kind::Image { w: 3, h: 2, .. }));
+        assert_eq!(image::load_from_memory(&kept.unwrap()).unwrap().to_rgba8(), image::load_from_memory(&png).unwrap().to_rgba8());
+        assert_eq!(of(Raw::Text(b"h\0i\0\0\0?\0".to_vec())).0.text, "hi");
+        assert!(entry_of(Raw::Dib(vec![0; 40]), String::new(), 0).is_none(), "not a picture we can read");
+    }
+
+    #[test]
+    fn history_and_pictures_read_back_with_and_without_padding() {
+        let dir = crate::test_dir("clip-pad");
+        let path = dir.join("clipboard.bin");
+        let _ = fs::create_dir_all(dir.join("clips"));
+        let png = tiny_png();
+        // Every remainder of 16, so padded and unpadded lengths both come up.
+        for n in 0..16 {
+            let e = Entry { folder: Some(true), ..Entry::text("x".repeat(n + 1), crate::search::now()) };
+            let json = serde_json::to_vec(&vec![e.clone()]).unwrap();
+            fs::write(&path, protect(&json).unwrap()).unwrap();
+            assert_eq!(History::load(path.clone(), 9, "count").entries[0].text, e.text, "written by an older procast");
+            History { path: path.clone(), entries: vec![e.clone()], cap: 9, keep: None }.save();
+            let raw = unprotect(&fs::read(&path).unwrap()).unwrap();
+            assert!(raw.len() % 16 >= 8, "saved padded");
+            assert_eq!(serde_json::from_slice::<Vec<Entry>>(&raw).unwrap()[0].text, e.text, "an older procast still reads it");
+            assert_eq!(History::load(path.clone(), 9, "count").entries[0].folder, Some(true));
+        }
+        let file = dir.join("clips").join("old.png");
+        fs::write(&file, protect(&png).unwrap()).unwrap();
+        assert_eq!(png_at(&file).as_deref(), Some(png.as_slice()), "a picture from an older procast");
+        let padded = pad(png.clone(), 0);
+        assert!(image::load_from_memory(&padded).is_ok(), "an older procast still shows a padded one");
+        fs::write(&file, protect(&padded).unwrap()).unwrap();
+        assert_eq!(png_at(&file).as_deref(), Some(png.as_slice()), "the padding comes off again");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "cargo test bench_protect -- --ignored --nocapture"]
+    fn bench_protect() {
+        for n in [600_000, 2_800_000] {
+            let data = vec![7u8; n]; // both lengths are multiples of 16: the slow kind
+            for (what, data) in [("as is", data.clone()), ("padded", pad(data, 0))] {
+                let t = std::time::Instant::now();
+                let enc = protect(&data).unwrap();
+                let up = t.elapsed();
+                assert_eq!(unprotect(&enc).unwrap().len(), data.len());
+                println!("{n:>9} bytes {what}: protect {up:.1?}, unprotect {:.1?}", t.elapsed() - up);
+            }
+        }
+    }
+
     #[test]
     fn dib_round_trip_and_limits() {
         let img = image::RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8 * 80, y as u8 * 100, 7, 255]));
@@ -676,7 +825,7 @@ mod tests {
         assert_eq!(h.entries.len(), 1, "clearing keeps pinned entries");
 
         let id = hash(png.get_ref());
-        h.push(Entry { text: String::new(), at: crate::search::now(), kind: Kind::Image { id: id.clone(), w: 3, h: 2, bytes: 1 }, pinned: false, app: String::new() }, Some(png.get_ref().clone()));
+        h.push(Entry { text: String::new(), at: crate::search::now(), kind: Kind::Image { id: id.clone(), w: 3, h: 2, bytes: 1 }, pinned: false, app: String::new(), folder: None }, Some(png.get_ref().clone()));
         assert_eq!(h.png(&id).as_deref(), Some(png.get_ref().as_slice()), "images are stored encrypted and read back");
         h.remove(&format!("img:{id}"));
         assert!(!h.image_path(&id).exists(), "a removed image's file goes too");
