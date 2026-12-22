@@ -12,7 +12,10 @@ use windows::{
         Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM},
         Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         Storage::Packaging::Appx::GetApplicationUserModelId,
-        System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess},
+        System::{
+            Com::CoTaskMemFree,
+            Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess},
+        },
         UI::{
             Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath},
             WindowsAndMessaging::{
@@ -66,7 +69,7 @@ fn process_aumid(pid: u32) -> Option<String> {
     }
 }
 
-fn pid_of(hwnd: HWND) -> u32 {
+pub fn pid_of(hwnd: HWND) -> u32 {
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     pid
@@ -222,6 +225,16 @@ pub fn force_quit(pid: u32) -> bool {
     unsafe { OpenProcess(PROCESS_TERMINATE, false, pid).is_ok_and(|h| TerminateProcess(Handle(h).0, 1).is_ok()) }
 }
 
+/// A known folder's path.
+pub fn known_folder(id: &GUID) -> Option<PathBuf> {
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let path = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as _));
+        path.map(PathBuf::from)
+    }
+}
+
 /// The program an AppsFolder id points at, when it's a plain path ("{known folder GUID}\rest"
 /// or a full path).
 fn id_path(id: &str) -> Option<PathBuf> {
@@ -230,8 +243,7 @@ fn id_path(id: &str) -> Option<PathBuf> {
     }
     let (folder, rest) = id.strip_prefix('{')?.split_once("}\\")?;
     let guid = GUID::try_from(folder).ok()?;
-    let base = unsafe { SHGetKnownFolderPath(&guid, KF_FLAG_DEFAULT, None).ok()?.to_string().ok()? };
-    Some(Path::new(&base).join(rest))
+    Some(known_folder(&guid)?.join(rest))
 }
 
 /// Open windows of a launcher app (an AppsFolder id), front-most first.
