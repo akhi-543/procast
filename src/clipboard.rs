@@ -15,7 +15,7 @@ use futures::channel::mpsc::UnboundedSender;
 use serde::{Deserialize, Serialize};
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HGLOBAL, HLOCAL, HWND, LocalFree, POINT},
+        Foundation::{GlobalFree, HANDLE, HGLOBAL, HLOCAL, HWND, LocalFree, POINT},
         Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData},
         System::{
             DataExchange::{
@@ -24,18 +24,16 @@ use windows::{
             },
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
             Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT},
-            Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
         },
         UI::{
             Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_V},
             Shell::{DROPFILES, DragQueryFileW, HDROP},
-            WindowsAndMessaging::GetWindowThreadProcessId,
         },
     },
-    core::{PWSTR, w},
+    core::w,
 };
 
-use crate::win::Msg;
+use crate::{apps, win::Msg};
 
 const MAX_ENTRY_BYTES: usize = 64 * 1024;
 /// Larger copied images (as PNG) are not recorded.
@@ -408,16 +406,8 @@ fn owner_exe() -> String {
 
 /// A window's program file name, lower case ("chrome.exe").
 pub fn exe_of(hwnd: HWND) -> String {
-    unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
-        let mut buf = [0u16; 260];
-        let mut len = buf.len() as u32;
-        let _ = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
-        let path = String::from_utf16_lossy(&buf[..len as usize]);
-        path.rsplit('\\').next().unwrap_or_default().to_lowercase()
-    }
+    let path = apps::exe_path(apps::pid_of(hwnd)).unwrap_or_default();
+    path.rsplit('\\').next().unwrap_or_default().to_lowercase()
 }
 
 /// Runs `f` with the clipboard open; another app may hold it for a moment.
@@ -579,12 +569,16 @@ unsafe fn put(format: u32, data: &[u8]) -> bool {
     unsafe {
         let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len()) else { return false };
         let p = GlobalLock(g) as *mut u8;
-        if p.is_null() {
-            return false;
+        if !p.is_null() {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+            let _ = GlobalUnlock(g);
+            if SetClipboardData(format, Some(HANDLE(g.0))).is_ok() {
+                return true;
+            }
         }
-        std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
-        let _ = GlobalUnlock(g);
-        SetClipboardData(format, Some(HANDLE(g.0))).is_ok()
+        // Windows owns the memory only once it has taken it.
+        let _ = GlobalFree(Some(g));
+        false
     }
 }
 
@@ -700,6 +694,42 @@ mod tests {
         let text = recognise(&png).unwrap();
         println!("recognised: {text:?}");
         assert!(text.to_lowercase().contains("procast"), "{text}");
+    }
+
+    #[test]
+    fn reading_a_windows_program_keeps_no_handle_open() {
+        use windows::Win32::{
+            System::Threading::{GetCurrentProcess, GetProcessHandleCount},
+            UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE},
+        };
+        let handles = || {
+            let mut n = 0;
+            unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n).unwrap() };
+            n
+        };
+        let ours = unsafe { CreateWindowExW(Default::default(), w!("STATIC"), None, Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None).unwrap() };
+        assert_eq!(exe_of(ours), std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_lowercase());
+        let before = handles();
+        (0..2000).for_each(|_| drop(exe_of(ours)));
+        let after = handles();
+        unsafe { DestroyWindow(ours).unwrap() };
+        // Tests running alongside open a few of their own.
+        assert!(after < before + 1000, "{before} handles became {after}");
+    }
+
+    #[test]
+    fn a_refused_clipboard_write_frees_its_memory() {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let free = || {
+            let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+            unsafe { GlobalMemoryStatusEx(&mut m).unwrap() };
+            m.ullAvailVirtual >> 20
+        };
+        let data = vec![0; 4 << 20];
+        let before = free();
+        // This thread never opened the clipboard, so Windows refuses every one.
+        assert!((0..64).all(|_| unsafe { !put(CF_UNICODETEXT.0 as u32, &data) }));
+        assert!(before.saturating_sub(free()) < 128, "{} MB of 256 kept", before - free());
     }
 
     fn tiny_png() -> Vec<u8> {

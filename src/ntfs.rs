@@ -476,6 +476,8 @@ const DEAD: u8 = 2;
 const EXCLUDED: u8 = 4;
 const HIDDEN: u8 = 8;
 const NONE: u32 = u32::MAX;
+/// Stale entries worth a full pass even in a small index (about 500 KB of them).
+const STALE: usize = 10_000;
 
 /// What whole-drive search leaves out (Settings → Files). Left-out entries aren't kept in
 /// memory at all, so skipping big system folders shrinks the index.
@@ -496,7 +498,8 @@ pub struct Filter {
 /// Every kept file and folder on the NTFS drives. Names live in one arena; a node points
 /// at its parent by MFT record, so records can arrive in any order. Each full pass drops
 /// whatever is filtered out and compacts the rest.
-// ponytail: deleted entries stay (marked dead) until the next full pass or reconnect.
+/// Deleted entries (marked dead) and replaced names stay until the next pass, which comes at
+/// the latest when they add up to a quarter of the index (and to `STALE`).
 #[derive(Default)]
 pub struct Index {
     nodes: Vec<Node>,
@@ -515,6 +518,8 @@ pub struct Index {
     /// The helper's protocol version (its HELLO record); 0 until one arrives.
     helper: u64,
     live: usize,
+    /// Entries deleted and names replaced since the last pass.
+    stale: usize,
     /// Exclusion flags need a full pass: before the first one, or after a folder moved.
     dirty: bool,
     /// Drives whose snapshot is complete: their changes are filtered one by one. Until then
@@ -598,6 +603,7 @@ impl Index {
                 }
                 // A folder that moved or was renamed changes what's under it.
                 self.dirty |= dir;
+                self.stale += 1;
                 self.nodes[i as usize] = node;
             }
         }
@@ -629,6 +635,7 @@ impl Index {
             self.nodes[i].flags |= DEAD;
             self.slots[(drive - b'A') as usize][rec as usize] = NONE;
             self.live -= 1;
+            self.stale += 1;
         }
     }
 
@@ -668,7 +675,7 @@ impl Index {
     /// Drops everything filtered out (by name or path, and anything under it), plus entries
     /// whose folder is unknown, then compacts what's left.
     fn refresh_excluded(&mut self) {
-        if !self.dirty {
+        if !self.dirty && self.stale <= (self.nodes.len() / 4).max(STALE) {
             return;
         }
         self.dirty = false;
@@ -726,7 +733,7 @@ impl Index {
             slots.shrink_to_fit();
         }
         names.shrink_to_fit();
-        (self.nodes, self.names, self.live) = (nodes, names, kept);
+        (self.nodes, self.names, self.live, self.stale) = (nodes, names, kept, 0);
     }
 
     pub fn path(&self, i: usize) -> String {
@@ -1116,6 +1123,31 @@ mod tests {
         ix.apply(&more);
         assert!(!ix.dirty, "a new file doesn't trigger a full pass");
         assert_eq!(titles(&ix, "report"), ["report v2.txt", "report-on-d.txt"], "still excluded under AppData");
+    }
+
+    #[test]
+    fn deleted_and_renamed_files_do_not_pile_up() {
+        let mut ix = Index::new(&Filter { hidden: true, removable: true, ..Filter::default() });
+        let mut wire = vec![];
+        put(&mut wire, UPSERT, b'C', 20, ROOT, W_DIR, "Docs");
+        put(&mut wire, UPSERT, b'C', 21, 20, 0, "report.txt");
+        put(&mut wire, READY, b'C', 0, 0, 0, "");
+        ix.apply(&wire);
+        ix.refresh_excluded();
+        // An editor saving over and over: a temporary file made and deleted, the document renamed.
+        for i in 0..50_000u64 {
+            let mut live = vec![];
+            put(&mut live, UPSERT, b'C', 30 + i % 50, 20, 0, "~temporary.tmp");
+            put(&mut live, DELETE, b'C', 30 + i % 50, 20, 0, "~temporary.tmp");
+            put(&mut live, UPSERT, b'C', 21, 20, 0, if i % 2 == 0 { "report-a.txt" } else { "report-b.txt" });
+            ix.apply(&live);
+            ix.refresh_excluded();
+        }
+        assert!(ix.nodes.len() < 20_000, "{} entries kept for 2 files", ix.nodes.len());
+        assert!(ix.names.len() < 500_000, "{} bytes of names kept for 2 files", ix.names.len());
+        assert_eq!(ix.len(), 2);
+        assert_eq!(ix.path(ix.slot(b'C', 21).unwrap()), r"C:\Docs\report-b.txt");
+        assert_eq!(ix.search("report", 10).len(), 1);
     }
 
     #[test]

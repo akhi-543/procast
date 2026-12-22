@@ -262,18 +262,8 @@ pub fn folders(setting: &[String]) -> Vec<PathBuf> {
 }
 
 fn pictures() -> PathBuf {
-    use windows::Win32::{
-        System::Com::CoTaskMemFree,
-        UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
-    };
-    let known = unsafe {
-        SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).ok().and_then(|p| {
-            let s = p.to_string().ok();
-            CoTaskMemFree(Some(p.0 as _));
-            s
-        })
-    };
-    known.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Pictures"))
+    crate::apps::known_folder(&windows::Win32::UI::Shell::FOLDERID_Pictures)
+        .unwrap_or_else(|| PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Pictures"))
 }
 
 /// The newest picture in the folders (cloud-only ones too: pasting it is asked for).

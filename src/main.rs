@@ -980,6 +980,8 @@ struct Launcher {
     images: HashMap<PathBuf, Option<Arc<RenderImage>>>,
     /// Pictures in extension markdown, decoded larger than icons (`MD_IMAGE_PX`).
     md_images: HashMap<PathBuf, Option<Arc<RenderImage>>>,
+    /// Images out of their cache whose texture is still to be freed (`unheld`).
+    retired: Vec<Arc<RenderImage>>,
     /// Favicon URLs already asked for this session: a site without one isn't asked again.
     favicons: HashSet<String>,
     /// Store index (None until loaded) and whether a load is running.
@@ -1259,6 +1261,7 @@ impl Launcher {
             confirm: None,
             images: HashMap::new(),
             md_images: HashMap::new(),
+            retired: vec![],
             favicons: HashSet::new(),
             store: None,
             store_loading: false,
@@ -1636,9 +1639,8 @@ impl Launcher {
     }
 
     fn image(&mut self, path: PathBuf) -> Option<Arc<RenderImage>> {
-        // ponytail: dropped wholesale past 200 images; per-entry LRU if lists get that big.
-        if self.images.len() > 200 && !self.images.contains_key(&path) {
-            self.images.clear();
+        if !self.images.contains_key(&path) {
+            self.retired.extend(trim(&mut self.images, 200, |_, img| held(img)));
         }
         self.images.entry(path.clone()).or_insert_with(|| ext::load_image(&path)).clone()
     }
@@ -1652,7 +1654,7 @@ impl Launcher {
     /// The pictures in a markdown body, keyed by image line: web ones from the cache (queued
     /// until they arrive), others from the extension's assets folder or a file:// path.
     fn markdown_images(&mut self, md: &str, ext: Option<usize>) -> HashMap<String, Arc<RenderImage>> {
-        let mut out = HashMap::new();
+        let mut pictures = vec![];
         for (_, line) in ext::markdown_lines(md).into_iter().filter(|(level, _)| *level == 8) {
             let (src, _) = ext::image_src(&line);
             let path = if src.starts_with("http") {
@@ -1663,15 +1665,12 @@ impl Launcher {
                 ext.and_then(|e| self.exts.get(e)).map(|(x, _)| x.dir.join("assets").join(&src))
             };
             let Some(path) = path else { continue };
-            // ponytail: dropped wholesale past 16 pictures; per-entry LRU if detail views get busy.
-            if self.md_images.len() > 16 && !self.md_images.contains_key(&path) {
-                self.md_images.clear();
-            }
-            if let Some(img) = self.md_images.entry(path.clone()).or_insert_with(|| ext::load_image_sized(&path, MD_IMAGE_PX)).clone() {
-                out.insert(line, img);
-            }
+            self.md_images.entry(path.clone()).or_insert_with(|| ext::load_image_sized(&path, MD_IMAGE_PX));
+            pictures.push((line, path));
         }
-        out
+        // Called on every render: what this page shows stays, however many there are.
+        self.retired.extend(trim(&mut self.md_images, 16, |path, _| pictures.iter().any(|(_, p)| p == path)));
+        pictures.into_iter().filter_map(|(line, path)| Some((line, self.md_images.get(&path)?.clone()?))).collect()
     }
 
     fn ext_icon(&mut self, ext: usize, icon: Option<&str>) -> Icon {
@@ -2859,7 +2858,11 @@ impl Launcher {
         self.panel = None;
         self.menu = None;
         if self.mode == Mode::Music {
-            self.music.retire_covers();
+            // The rows let go of theirs too, or the last draw would make the textures again; the next show refreshes them.
+            for it in self.items.iter_mut().filter(|it| matches!(it.icon, Icon::Image(_))) {
+                it.icon = Icon::Vector(g::AUDIO);
+            }
+            self.retired.extend(self.music.take_covers());
         }
         // ponytail: an extension view ends when the window closes (Raycast keeps it ~90 s).
         self.stop_ext_view();
@@ -5259,7 +5262,8 @@ impl Launcher {
             Msg::Tray(TrayCmd::EditConfig) => win::open(&config::path().to_string_lossy()),
             Msg::Tray(TrayCmd::Quit) => self.quit(cx),
             Msg::Apps(apps) => {
-                self.apps = apps;
+                let old = std::mem::replace(&mut self.apps, apps);
+                self.retired.extend(replaced_icons(old, &self.apps));
                 self.rebuild_catalog(cx);
             }
             Msg::Expand(hit) => self.on_expand(hit, window, cx),
@@ -5409,9 +5413,8 @@ impl Launcher {
                 }
             }
             Msg::ImageReady(path) => {
-                self.images.remove(&path);
-                self.md_images.remove(&path);
-                self.music.drop_cover(&path);
+                let old = [self.images.remove(&path).flatten(), self.md_images.remove(&path).flatten(), self.music.take_cover(&path)];
+                self.retired.extend(old.into_iter().flatten());
                 if self.music.cover_is(&path) {
                     self.music_tray_refresh();
                 }
@@ -6387,6 +6390,31 @@ fn release(images: Vec<Arc<RenderImage>>, cx: &mut App) {
     }
 }
 
+/// Past `max` entries, forgets the ones not `used`; returns their images, for `retired`.
+fn trim<V>(cache: &mut HashMap<PathBuf, Option<Arc<V>>>, max: usize, used: impl Fn(&Path, &Option<Arc<V>>) -> bool) -> Vec<Arc<V>> {
+    if cache.len() <= max {
+        return vec![];
+    }
+    cache.extract_if(|path, image| !used(path, image)).filter_map(|(_, image)| image).collect()
+}
+
+/// Whether something besides its cache has this image: a row, or the catalog.
+fn held<V>(image: &Option<Arc<V>>) -> bool {
+    image.as_ref().is_some_and(|i| Arc::strong_count(i) > 1)
+}
+
+/// Takes the images nothing else has any more, for `release`. One a row still draws waits:
+/// drawing it after its texture is freed makes a new one, with nothing left to free that.
+fn unheld<V>(retired: &mut Vec<Arc<V>>) -> Vec<Arc<V>> {
+    retired.extract_if(.., |i| Arc::strong_count(i) == 1).collect()
+}
+
+/// The icons of `old` that `new` doesn't share (Reload Apps reads them all again), for `retired`.
+fn replaced_icons(old: Vec<win::App>, new: &[win::App]) -> Vec<Arc<RenderImage>> {
+    let kept: HashSet<_> = new.iter().filter_map(|a| a.icon.as_ref()).map(Arc::as_ptr).collect();
+    old.into_iter().filter_map(|a| a.icon).filter(|i| !kept.contains(&Arc::as_ptr(i))).collect()
+}
+
 /// What Search Screenshots says with nothing to show.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ShotsEmpty {
@@ -6588,7 +6616,7 @@ enum Slot {
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         design::scale_launcher();
-        self.music_release(window);
+        release(unheld(&mut self.retired), cx);
         // Rem-based spacing follows the scale too.
         window.set_rem_size(px(16.));
         let t = Tokens::from_theme(&self.cfg.theme, window);
@@ -7871,6 +7899,38 @@ mod tests {
         let pictures: Vec<bool> = items.iter().map(|it| matches!(it.icon, Icon::Image(_))).collect();
         assert_eq!(pictures, [true, false, false], "only its own row");
         assert!(!show_clip_thumb(&mut items, "gone", &img), "deleted meanwhile: nothing to redraw");
+    }
+
+    #[test]
+    fn a_full_picture_cache_keeps_what_is_drawn_and_hands_back_the_rest() {
+        let mut cache: HashMap<PathBuf, Option<Arc<u32>>> = (0..5).map(|i| (format!("{i}").into(), (i != 4).then(|| Arc::new(i)))).collect();
+        let row = cache[Path::new("2")].clone();
+        assert!(trim(&mut cache, 5, |_, img| held(img)).is_empty() && cache.len() == 5, "at the limit nothing goes");
+        let mut gone: Vec<u32> = trim(&mut cache, 4, |_, img| held(img)).iter().map(|i| **i).collect();
+        gone.sort_unstable();
+        assert_eq!(gone, [0, 1, 3], "they come back to be freed");
+        assert_eq!(cache.into_values().collect::<Vec<_>>(), [row], "a picture a row holds is not decoded again");
+    }
+
+    #[test]
+    fn a_dropped_picture_is_freed_once_nothing_can_draw_it() {
+        let (row, free) = (Arc::new(1), Arc::new(2));
+        let mut retired = vec![row.clone(), free];
+        assert_eq!(unheld(&mut retired), [Arc::new(2)], "a row still draws the other: freed now, its texture would be made again and lost");
+        assert_eq!(retired, std::slice::from_ref(&row), "so it waits");
+        drop(row);
+        assert_eq!(unheld(&mut retired), [Arc::new(1)]);
+        assert!(retired.is_empty());
+    }
+
+    #[test]
+    fn reloading_apps_hands_back_only_the_icons_it_replaced() {
+        let icon = || Some(Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))])));
+        let app = |id: &str, icon| win::App { name: id.into(), id: id.into(), icon };
+        let old = vec![app("same", icon()), app("fresh", icon()), app("gone", icon()), app("none", None)];
+        let new = vec![app("same", old[0].icon.clone()), app("fresh", icon())];
+        let want: Vec<_> = old[1..3].iter().map(|a| a.icon.clone().unwrap().id).collect();
+        assert_eq!(replaced_icons(old, &new).iter().map(|i| i.id).collect::<Vec<_>>(), want);
     }
 
     #[test]

@@ -9,18 +9,19 @@ use std::{
     time::Duration,
 };
 
-use gpui::{ClipboardItem, Context, RenderImage, Window};
+use gpui::{ClipboardItem, Context, RenderImage};
 use tray_icon::TrayIcon;
 
 use crate::{
     Launcher, Mode, Tone,
     commands::{self, Cmd},
     design::g,
-    empty_row, ext,
+    empty_row, ext, held,
     media::{self, Media, NowPlaying, Transport},
     music_tray::{self, Action},
     net,
     search::{self, Act, Icon, Item},
+    trim,
     win::Msg,
     ytmdesktop,
     ytmusic::{self, Control, Filter, Kind, MusicItem, Reply, Screen, Shelf},
@@ -264,8 +265,6 @@ pub struct MusicState {
     /// The playlists in the library, for the Add to Playlist actions.
     playlists: Vec<MusicItem>,
     covers: HashMap<PathBuf, Option<Arc<RenderImage>>>,
-    /// Covers out of `covers` whose texture a window still has to free.
-    retired: Vec<Arc<RenderImage>>,
     /// A refresh for arrived covers is already waiting.
     refresh_due: bool,
     now: Option<NowPlaying>,
@@ -284,13 +283,13 @@ impl MusicState {
         self.now.as_ref().and_then(|now| now.cover.as_deref()) == Some(path)
     }
 
-    /// A cover file changed on disk.
-    pub fn drop_cover(&mut self, path: &Path) {
-        self.retired.extend(self.covers.remove(path).flatten());
+    /// Forgets a cover whose file changed on disk.
+    pub fn take_cover(&mut self, path: &Path) -> Option<Arc<RenderImage>> {
+        self.covers.remove(path).flatten()
     }
 
-    pub fn retire_covers(&mut self) {
-        self.retired.extend(self.covers.drain().filter_map(|(_, image)| image));
+    pub fn take_covers(&mut self) -> impl Iterator<Item = Arc<RenderImage>> {
+        self.covers.drain().filter_map(|(_, image)| image)
     }
 }
 
@@ -505,9 +504,8 @@ impl Launcher {
 
     /// A cached web image at grid size.
     fn music_cover(&mut self, path: PathBuf) -> Option<Arc<RenderImage>> {
-        let covers = &mut self.music.covers;
-        if covers.len() > COVERS && !covers.contains_key(&path) {
-            self.music.retire_covers();
+        if !self.music.covers.contains_key(&path) {
+            self.retired.extend(trim(&mut self.music.covers, COVERS, |_, image| held(image)));
         }
         self.music.covers.entry(path.clone()).or_insert_with(|| ext::load_image_sized(&path, GRID_COVER)).clone()
     }
@@ -964,13 +962,6 @@ impl Launcher {
             .ok();
         })
         .detach();
-    }
-
-    /// Frees the textures of the covers the cache let go of.
-    pub fn music_release(&mut self, window: &mut Window) {
-        for image in mem::take(&mut self.music.retired) {
-            let _ = window.drop_image(image);
-        }
     }
 
     pub fn music_now(&mut self, now: Option<NowPlaying>, cx: &mut Context<Self>) {
